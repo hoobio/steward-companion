@@ -21,6 +21,8 @@ public static class AppDialogs
 
     public static Func<Key, bool> IsKeyHeld { get; set; } = Native.IsKeyHeld;
 
+    public static event EventHandler<FAContentDialog>? Queued;
+
     // FluentAvalonia fades the dialog in over 250ms with its scale; WinUI fades it over ControlFasterAnimationDuration (83ms) and scales over 250ms, and a second app animation on the same Opacity fights the theme's.
     private static void ShortenOpenFade()
     {
@@ -59,6 +61,11 @@ public static class AppDialogs
         dialog.Closing += CancelWhileQueued;
         try
         {
+            if (!previous.IsCompleted)
+            {
+                Queued?.Invoke(null, dialog);
+            }
+
             await previous.ConfigureAwait(true);
             if (owner is MainWindow main)
             {

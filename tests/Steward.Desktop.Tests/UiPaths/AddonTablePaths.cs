@@ -259,39 +259,36 @@ public sealed class AddonTablePaths(AvaloniaSession session)
     {
         using var world = new UiPathWorld(session, "addons-sub-addons");
 
-        world.Step(32, "the Steward folders link opens its sub-addons in the table", () =>
+        world.Step(32, "the Steward folders link opens its sub-addons in a dialog", () =>
         {
             Click(In(Row(world, "Steward"), "Show the other installed folders"));
-            WaitFor(() => world.Main.SubAddonsParent?.DisplayName == "Steward");
-            Pump();
-            var names = world.Main.TableRows.Select(row => row.DisplayName).ToList();
-            Assert.Contains("Steward: Guides", names);
-            Assert.Contains("Steward: Journey", names);
-            Assert.DoesNotContain("BugSack", names);
+            var dialog = world.WaitForDialog<SubAddonsDialog>();
+            Assert.Equal("Steward", dialog.Title);
+            var rows = dialog.GetVisualDescendants().OfType<Border>().Where(border => border.Classes.Contains("TableRow")).Select(border => (border.DataContext as IAddonTableRow)?.DisplayName).ToList();
+            Assert.Contains("Steward: Guides", rows);
+            Assert.Contains("Steward: Journey", rows);
+            Assert.DoesNotContain("BugSack", rows);
         });
 
-        world.Step(33, "a sub-addon's version opens its own changelog", () =>
+        world.Step(33, "a sub-addon's version opens its changelog inside the dialog", () =>
         {
             Click(In(Row(world, "Steward: Guides"), "Changelog"));
-            Assert.Contains("Steward: Guides", Text(world.WaitForDialog<ChangelogDialog>()), StringComparison.Ordinal);
+            var panel = world.ByName<StackPanel>("ChangelogPanel");
+            Assert.Contains("Steward: Guides", Text(panel), StringComparison.Ordinal);
+            world.WaitForDialog<SubAddonsDialog>();
+        });
+
+        world.Step(34, "Escape closes the sub-addons dialog", () =>
+        {
             world.Press(Key.Escape);
             world.WaitForNoDialog();
         });
 
-        world.Step(34, "the breadcrumb returns to the addons table", () =>
-        {
-            Click(world.Find<HyperlinkButton>(button => AutomationProperties.GetName(button) == "Back to Addons"));
-            WaitFor(() => world.Main.SubAddonsParent is null);
-            Pump();
-            Assert.Contains(world.Main.TableRows, row => row.DisplayName == "BugSack");
-        });
-
-        world.Step(35, "Sub-addons in the row menu opens the same view", () =>
+        world.Step(35, "Sub-addons in the row menu opens the same dialog", () =>
         {
             Click(More(world, "Steward"));
             Click(world.Find<MenuItem>(item => item.Header as string == "Sub-addons"));
-            WaitFor(() => world.Main.SubAddonsParent?.DisplayName == "Steward");
-            Pump();
+            Assert.Equal("Steward", world.WaitForDialog<SubAddonsDialog>().Title);
         });
 
         world.Step(36, "an uninstalled sub-addon stays uninstalled through a check", () =>
@@ -299,19 +296,19 @@ public sealed class AddonTablePaths(AvaloniaSession session)
             var journey = Path.Combine(world.BetaAddOns, "StewardJourney");
             Click(More(world, "Steward: Journey"));
             Click(world.Find<MenuItem>(item => item.Header as string == "Uninstall"));
-            Click(DialogButton(world.OpenDialog(), "PrimaryButton"));
-            world.WaitForNoDialog();
+            var confirm = world.WaitForDialog();
+            Assert.IsNotType<SubAddonsDialog>(confirm);
+            Click(DialogButton(confirm, "PrimaryButton"));
+            world.WaitForDialog<SubAddonsDialog>();
             WaitFor(() => !Directory.Exists(journey));
             world.Main.RefreshCommand.Execute(null);
             WaitFor(() => !world.Main.RefreshCommand.IsRunning && !world.Main.IsAnyRowBusy);
             Pump();
-            var row = (AddonRowViewModel)world.Main.TableRows.Single(row => row.DisplayName == "Steward: Journey");
-            Assert.Equal("Install", row.ActionLabel);
-            Assert.False(world.Main.SubAddonsParent!.IsPendingUpdate);
+            Assert.Equal("Install", ((AddonRowViewModel)Row(world, "Steward: Journey").DataContext!).ActionLabel);
+            Assert.False(((AddonRowViewModel)world.Main.TableRows.Single(row => row.DisplayName == "Steward")).IsPendingUpdate);
             Assert.False(Directory.Exists(journey));
-            world.Main.CloseSubAddonsCommand.Execute(null);
-            WaitFor(() => world.Main.SubAddonsParent is null);
-            Pump();
+            Click(DialogButton(world.OpenDialog(), "CloseButton"));
+            world.WaitForNoDialog();
         });
 
         world.Step("X4", "tooltip-then-click three times in the table", () =>

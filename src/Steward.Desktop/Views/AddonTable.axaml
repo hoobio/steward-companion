@@ -1,0 +1,668 @@
+<UserControl
+    x:Class="Steward.Desktop.Views.AddonTable"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:views="using:Steward.Desktop.Views"
+    xmlns:vm="using:Steward.App.ViewModels"
+    x:DataType="vm:MainViewModel">
+
+    <UserControl.Styles>
+        <Style Selector="Border.TableRow">
+            <Setter Property="Padding" Value="16,8" />
+            <Setter Property="MinHeight" Value="{StaticResource CardRowMinHeight}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0,1,0,0" />
+            <Setter Property="BorderBrush" Value="{DynamicResource RowHairlineBrush}" />
+        </Style>
+        <Style Selector="Button.Subtle">
+            <Setter Property="Theme" Value="{StaticResource SubtleButtonStyle}" />
+        </Style>
+        <Style Selector="Button.Fill">
+            <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}" />
+        </Style>
+        <Style Selector="Button.Fill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.Fill:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ControlFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="MenuItem.Critical">
+            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+        </Style>
+        <Style Selector="MenuItem.Critical /template/ ContentPresenter#PART_HeaderPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+        </Style>
+        <Style Selector="TextBlock.Sort">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="TextBlock.SortGlyph">
+            <Setter Property="FontSize" Value="9" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.Sort">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="Margin" Value="-4,0,0,0" />
+        </Style>
+        <Style Selector="views|AddonTable.Fixed Button.Sort">
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="views|AddonTable.Fixed TextBlock.SortGlyph">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+    </UserControl.Styles>
+
+                <DockPanel x:Name="TableBody" SizeChanged="OnTableSizeChanged">
+                    <Border
+                        x:Name="TableHeader"
+                        DockPanel.Dock="Top"
+                        Padding="16,6"
+                        CornerRadius="{StaticResource GroupTopCornerRadius}"
+                        Background="{DynamicResource LayerFillColorAltBrush}">
+                        <Grid ColumnDefinitions="30,3*,2*,1.2*,1*,*,32" ColumnSpacing="12">
+                            <Button Grid.Column="1" Classes="Subtle Sort" Command="{Binding SortByCommand}" CommandParameter="name">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Classes="Sort" Text="Name" />
+                                    <TextBlock Classes="Glyph SortGlyph" Text="{Binding NameSortGlyph, Converter={x:Static views:BindConvert.Glyph}}" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                Grid.Column="2"
+                                Classes="Subtle Sort"
+                                AutomationProperties.Name="Sort by last updated"
+                                Command="{Binding SortByCommand}"
+                                CommandParameter="version">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Classes="Sort" Text="Version" />
+                                    <TextBlock Classes="Glyph SortGlyph" Text="{Binding VersionSortGlyph, Converter={x:Static views:BindConvert.Glyph}}" />
+                                </StackPanel>
+                            </Button>
+                            <TextBlock Grid.Column="3" Classes="Sort" Text="Channel" VerticalAlignment="Center" />
+                            <Button Grid.Column="4" Classes="Subtle Sort" Command="{Binding SortByCommand}" CommandParameter="source">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Classes="Sort" Text="Source" />
+                                    <TextBlock Classes="Glyph SortGlyph" Text="{Binding SourceSortGlyph, Converter={x:Static views:BindConvert.Glyph}}" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="5" Classes="Subtle Sort" Command="{Binding SortByCommand}" CommandParameter="status">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Classes="Sort" Text="Status" />
+                                    <TextBlock Classes="Glyph SortGlyph" Text="{Binding StatusSortGlyph, Converter={x:Static views:BindConvert.Glyph}}" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer x:Name="TableScroller" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding $parent[views:AddonTable].Rows}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <!-- Column widths are measured from realised rows, so a virtualising panel made them change on scroll. -->
+                                    <StackPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.DataTemplates>
+                                <DataTemplate DataType="vm:AddonRowViewModel">
+                                    <Border
+                                        Classes="TableRow"
+                                        AttachedToVisualTree="OnRowAttached"
+                                        DetachedFromVisualTree="OnRowDetached"
+                                        DataContextChanged="OnRowDataContextChanged">
+                                        <Border.Resources>
+                                            <MenuFlyout x:Key="RowMenu" Placement="BottomEdgeAlignedRight">
+                                                <MenuItem Header="Sub-addons" Click="OnSubAddonsClick" IsVisible="{Binding HasChildren}" />
+                                                <MenuItem Header="{Binding IgnoreLabel}" Command="{Binding ToggleIgnoredCommand}" IsVisible="{Binding IgnoreVisibility}" />
+                                                <MenuItem Header="Change channel" Command="{Binding ChangeChannelCommand}" IsVisible="{Binding ChannelChipVisibility}" />
+                                                <MenuItem Header="{Binding HideLabel}" Command="{Binding ToggleHiddenCommand}" IsVisible="{Binding HideVisibility}" />
+                                                <MenuItem Header="Open folder" Command="{Binding OpenFolderCommand}" IsVisible="{Binding InstalledActionsVisibility}" />
+                                                <MenuItem Header="Settings" Command="{Binding OpenSettingsCommand}" IsVisible="{Binding SettingsVisibility}" />
+                                                <MenuItem Header="Reinstall" Command="{Binding ReinstallCommand}" IsVisible="{Binding ReleaseActionsVisibility}" />
+                                                <MenuItem
+                                                    Header="Unmanage addon"
+                                                    ToolTip.Tip="Steward will stop managing updates for this addon and treat it like a local install"
+                                                    Command="{Binding UnmanageCommand}"
+                                                    IsVisible="{Binding UnmanageVisibility}" />
+                                                <Separator IsVisible="{Binding UninstallVisibility}" />
+                                                <MenuItem Classes="Critical" Header="Uninstall" Command="{Binding UninstallCommand}" IsVisible="{Binding UninstallVisibility}" />
+                                            </MenuFlyout>
+                                        </Border.Resources>
+                                        <Border.ContextFlyout>
+                                            <StaticResource ResourceKey="RowMenu" />
+                                        </Border.ContextFlyout>
+                                        <Grid ColumnDefinitions="30,3*,2*,1.2*,1*,*,32" ColumnSpacing="12">
+                                            <Border
+                                                Width="30"
+                                                Height="30"
+                                                VerticalAlignment="Center"
+                                                CornerRadius="6"
+                                                ClipToBounds="True"
+                                                Background="{DynamicResource ChipBrush}">
+                                                <Panel>
+                                                    <TextBlock
+                                                        Text="{Binding Initials}"
+                                                        FontSize="12"
+                                                        FontWeight="Bold"
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        Foreground="{Binding InitialsColor, Converter={x:Static views:BindConvert.ColorBrush}}" />
+                                                    <Image Source="{Binding FallbackIcon, Converter={x:Static views:BindConvert.Image}}" Stretch="UniformToFill" />
+                                                    <views:IconImage
+                                                        Source="{Binding Icon, Converter={x:Static views:BindConvert.Image}}"
+                                                        Stretch="UniformToFill"
+                                                        Failed="OnManifestIconFailed"
+                                                        IsVisible="{Binding ManifestIconVisibility}" />
+                                                </Panel>
+                                            </Border>
+
+                                            <ProgressBar
+                                                Grid.ColumnSpan="7"
+                                                Margin="0,0,0,-6"
+                                                VerticalAlignment="Bottom"
+                                                Maximum="1"
+                                                Value="{Binding UpdateProgress}"
+                                                IsVisible="{Binding UpdatingVisibility}" />
+
+                                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                <Grid HorizontalAlignment="Left" ColumnDefinitions="*,Auto,Auto">
+                                                    <TextBlock
+                                                        Text="{Binding DisplayName}"
+                                                        views:MatchHighlight.Match="{Binding NameMatch}"
+                                                        FontSize="13.5"
+                                                        TextWrapping="NoWrap"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        ToolTip.Tip="{Binding DisplayName}"
+                                                        VerticalAlignment="Center" />
+                                                    <Button
+                                                        Grid.Column="1"
+                                                        Classes="Subtle"
+                                                        Width="20"
+                                                        Height="22"
+                                                        MinWidth="0"
+                                                        MinHeight="0"
+                                                        Padding="0"
+                                                        AutomationProperties.Name="Out of date for this client"
+                                                        ToolTip.Tip="{Binding OutOfDateTip}"
+                                                        IsVisible="{Binding OutOfDateVisibility}">
+                                                        <TextBlock Classes="Glyph" Text="{StaticResource Glyph.Warning}" FontSize="13" Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    </Button>
+                                                    <Button
+                                                        Grid.Column="2"
+                                                        Classes="Subtle"
+                                                        Width="20"
+                                                        Height="22"
+                                                        MinWidth="0"
+                                                        MinHeight="0"
+                                                        Padding="0"
+                                                        AutomationProperties.Name="{Binding NoticeTip}"
+                                                        ToolTip.Tip="{Binding NoticeTip}"
+                                                        IsVisible="{Binding RowNoticeVisibility}">
+                                                        <TextBlock Classes="Glyph" Text="{Binding NoticeGlyph, Converter={x:Static views:BindConvert.Glyph}}" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                    </Button>
+                                                </Grid>
+                                                <Grid HorizontalAlignment="Left" ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                                    <TextBlock
+                                                        Text="{Binding FolderName}"
+                                                        FontFamily="{StaticResource MonoFontFamily}"
+                                                        FontSize="11"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        VerticalAlignment="Center"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                    <HyperlinkButton
+                                                        Grid.Column="1"
+                                                        Padding="2,0"
+                                                        MinHeight="0"
+                                                        FontFamily="{StaticResource MonoFontFamily}"
+                                                        FontSize="11"
+                                                        VerticalAlignment="Center"
+                                                        AutomationProperties.Name="Show the other installed folders"
+                                                        Click="OnExtraFoldersClick"
+                                                        IsVisible="{Binding ExtraFoldersVisibility}">
+                                                        <TextBlock Text="{Binding ExtraFoldersText}" />
+                                                    </HyperlinkButton>
+                                                </Grid>
+                                                <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding FailedMessageVisibility}">
+                                                    <TextBlock
+                                                        Classes="Caption"
+                                                        Text="{Binding StatusMessage}"
+                                                        TextWrapping="Wrap"
+                                                        VerticalAlignment="Center"
+                                                        Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
+                                                    <HyperlinkButton
+                                                        Padding="0"
+                                                        MinHeight="0"
+                                                        FontSize="12"
+                                                        VerticalAlignment="Center"
+                                                        Content="Details"
+                                                        AutomationProperties.Name="Show the full error"
+                                                        IsVisible="{Binding HasFailureDetail}">
+                                                        <HyperlinkButton.Flyout>
+                                                            <Flyout Placement="Bottom" FlyoutPresenterClasses="Tinted">
+                                                                <TextBox
+                                                                    Text="{Binding FailureDetail, Mode=OneWay}"
+                                                                    IsReadOnly="True"
+                                                                    AcceptsReturn="True"
+                                                                    TextWrapping="Wrap"
+                                                                    FontFamily="{StaticResource MonoFontFamily}"
+                                                                    FontSize="11"
+                                                                    Width="560"
+                                                                    MaxHeight="320"
+                                                                    ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                                                            </Flyout>
+                                                        </HyperlinkButton.Flyout>
+                                                    </HyperlinkButton>
+                                                </StackPanel>
+                                                <TextBlock
+                                                    Classes="Caption"
+                                                    Text="{Binding UninstallError}"
+                                                    TextWrapping="Wrap"
+                                                    Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                                                    IsVisible="{Binding UninstallErrorVisibility}" />
+                                                <TextBlock
+                                                    Classes="Caption"
+                                                    Text="{Binding StatusMessage}"
+                                                    TextWrapping="Wrap"
+                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                    IsVisible="{Binding NoticeVisibility}" />
+                                            </StackPanel>
+
+                                            <ContentControl
+                                                Grid.Column="2"
+                                                Focusable="{Binding HasVersionCellTip}"
+                                                VerticalAlignment="Center"
+                                                HorizontalContentAlignment="Stretch"
+                                                HorizontalAlignment="Stretch"
+                                                AutomationProperties.Name="{Binding VersionCellTip}"
+                                                ToolTip.Tip="{Binding VersionCellTip}">
+                                                <StackPanel Spacing="2">
+                                                    <TextBlock
+                                                        FontSize="12"
+                                                        TextWrapping="NoWrap"
+                                                        SizeChanged="OnVersionSizeChanged"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                        IsVisible="{Binding StackedVersionPairVisibility}">
+                                                        <Run Text="{Binding NotInstalledRunText}" /><Run Text="{Binding InstalledRunText}" FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5" />
+                                                    </TextBlock>
+                                                    <Button
+                                                        Name="VersionButton"
+                                                        Classes="Subtle"
+                                                        HorizontalAlignment="Left"
+                                                        HorizontalContentAlignment="Left"
+                                                        MinHeight="0"
+                                                        Margin="-4,0,0,0"
+                                                        Padding="4,2"
+                                                        IsEnabled="{Binding HasChangelog}"
+                                                        AutomationProperties.Name="Changelog"
+                                                        ToolTip.Tip="{Binding VersionButtonTip}"
+                                                        Click="OnChangelogClick">
+                                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                                            <TextBlock
+                                                                Name="VersionPair"
+                                                                FontSize="12"
+                                                                TextWrapping="NoWrap"
+                                                                TextTrimming="CharacterEllipsis"
+                                                                VerticalAlignment="Center"
+                                                                SizeChanged="OnVersionSizeChanged"
+                                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                                IsVisible="{Binding WideVersionPairVisibility}">
+                                                                <Run Text="{Binding NotInstalledRunText}" /><Run Text="{Binding InstalledRunText}" FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5" /><Run Text=" &#x2192; " /><Run Text="{Binding AvailableVersionShort}" FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5" Foreground="{Binding NewVersionBrush, Converter={x:Static views:BindConvert.Brush}}" />
+                                                            </TextBlock>
+                                                            <TextBlock
+                                                                FontSize="12"
+                                                                TextWrapping="NoWrap"
+                                                                TextTrimming="CharacterEllipsis"
+                                                                VerticalAlignment="Center"
+                                                                SizeChanged="OnVersionSizeChanged"
+                                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                                IsVisible="{Binding StackedVersionPairVisibility}">
+                                                                <Run Text="&#x2192; " /><Run Text="{Binding AvailableVersionShort}" FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5" Foreground="{Binding NewVersionBrush, Converter={x:Static views:BindConvert.Brush}}" />
+                                                            </TextBlock>
+                                                            <TextBlock
+                                                                Text="{Binding InstalledVersionShort}"
+                                                                FontFamily="{StaticResource MonoFontFamily}"
+                                                                FontSize="11.5"
+                                                                TextTrimming="CharacterEllipsis"
+                                                                VerticalAlignment="Center"
+                                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                                IsVisible="{Binding CurrentVersionVisibility}" />
+                                                            <TextBlock
+                                                                Text="{Binding AvailableVersionShort}"
+                                                                FontFamily="{StaticResource MonoFontFamily}"
+                                                                FontSize="11.5"
+                                                                TextTrimming="CharacterEllipsis"
+                                                                VerticalAlignment="Center"
+                                                                Foreground="{DynamicResource AvailableVersionBrush}"
+                                                                IsVisible="{Binding UpdatingVisibility}" />
+                                                            <TextBlock
+                                                                Name="ChangelogIcon"
+                                                                Grid.Column="1"
+                                                                Classes="Glyph"
+                                                                Width="12"
+                                                                Text="{StaticResource Glyph.BulletedList}"
+                                                                FontSize="12"
+                                                                Margin="0,1,0,0"
+                                                                SizeChanged="OnVersionSizeChanged"
+                                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                                IsVisible="{Binding HasChangelog}" />
+                                                        </Grid>
+                                                    </Button>
+                                                    <TextBlock
+                                                        Name="ReleasedLine"
+                                                        Text="{Binding ReleasedText}"
+                                                        Background="Transparent"
+                                                        ToolTip.Tip="{Binding ReleasedTip}"
+                                                        FontSize="11.5"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                        IsVisible="{Binding ReleasedVisibility}" />
+                                                    <TextBlock
+                                                        Name="NoReleasesLine"
+                                                        Text="No releases yet"
+                                                        FontSize="12.5"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                        IsVisible="{Binding NoReleasesVisibility}" />
+                                                    <Button
+                                                        Height="24"
+                                                        MinHeight="0"
+                                                        Padding="8,0,6,0"
+                                                        HorizontalAlignment="Left"
+                                                        Background="{DynamicResource ChipBrush}"
+                                                        Command="{Binding ChangeChannelCommand}"
+                                                        AutomationProperties.Name="Release channel"
+                                                        IsVisible="{Binding CompactChannelChipVisibility}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <TextBlock Text="{Binding Channel}" FontSize="12" VerticalAlignment="Center" />
+                                                            <TextBlock Classes="Glyph" Text="{StaticResource Glyph.ChevronDown}" FontSize="9" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <ContentControl
+                                                        Focusable="True"
+                                                        HorizontalAlignment="Left"
+                                                        AutomationProperties.Name="{Binding SingleChannelTip}"
+                                                        ToolTip.Tip="{Binding SingleChannelTip}"
+                                                        IsVisible="{Binding CompactSingleChannelVisibility}">
+                                                        <TextBlock Text="{Binding Channel}" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                    </ContentControl>
+                                                </StackPanel>
+                                            </ContentControl>
+
+                                            <Button
+                                                Grid.Column="3"
+                                                Height="24"
+                                                MinHeight="0"
+                                                Padding="8,0,6,0"
+                                                VerticalAlignment="Center"
+                                                Background="{DynamicResource ChipBrush}"
+                                                Command="{Binding ChangeChannelCommand}"
+                                                AutomationProperties.Name="Release channel"
+                                                IsVisible="{Binding ChannelChipVisibility}">
+                                                <Button.RenderTransform>
+                                                    <TranslateTransform X="-8" />
+                                                </Button.RenderTransform>
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <TextBlock Text="{Binding Channel}" FontSize="12" VerticalAlignment="Center" />
+                                                    <TextBlock Classes="Glyph" Text="{StaticResource Glyph.ChevronDown}" FontSize="9" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                </StackPanel>
+                                            </Button>
+                                            <ContentControl
+                                                Grid.Column="3"
+                                                Focusable="True"
+                                                VerticalAlignment="Center"
+                                                HorizontalAlignment="Left"
+                                                AutomationProperties.Name="{Binding SingleChannelTip}"
+                                                ToolTip.Tip="{Binding SingleChannelTip}"
+                                                IsVisible="{Binding SingleChannelVisibility}">
+                                                <TextBlock Text="{Binding Channel}" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            </ContentControl>
+                                            <TextBlock
+                                                Grid.Column="3"
+                                                Text="-"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                IsVisible="{Binding NoChannelVisibility}" />
+
+                                            <TextBlock
+                                                Grid.Column="4"
+                                                Text="{Binding Source}"
+                                                TextTrimming="CharacterEllipsis"
+                                                FontSize="12.5"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                                            <Panel Grid.Column="5" VerticalAlignment="Center">
+                                                <TextBlock
+                                                    Text="{Binding StatusText}"
+                                                    FontSize="12.5"
+                                                    TextTrimming="CharacterEllipsis"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{Binding StatusBrush, Converter={x:Static views:BindConvert.Brush}}"
+                                                    IsVisible="{Binding StatusTextVisibility}" />
+                                                <TextBlock
+                                                    Text="Up to date"
+                                                    FontSize="12.5"
+                                                    TextTrimming="CharacterEllipsis"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                    ToolTip.Tip="Up to date"
+                                                    IsVisible="{Binding UpToDateVisibility}" />
+                                                <StackPanel VerticalAlignment="Center" IsVisible="{Binding IgnoredStatusVisibility}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <TextBlock Classes="Glyph" Text="{StaticResource Glyph.Warning}" FontSize="13" Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                                                        <TextBlock Text="Updates ignored" FontSize="12.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    </StackPanel>
+                                                    <TextBlock
+                                                        Text="Update available"
+                                                        FontSize="12"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                        IsVisible="{Binding IgnoredUpdateVisibility}" />
+                                                </StackPanel>
+                                                <Border
+                                                    HorizontalAlignment="Left"
+                                                    VerticalAlignment="Center"
+                                                    CornerRadius="4"
+                                                    Padding="8,2"
+                                                    Background="{DynamicResource ChipBrush}"
+                                                    IsVisible="{Binding HiddenPillVisibility}">
+                                                    <TextBlock Text="Hidden" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                </Border>
+                                                <Button
+                                                    Height="32"
+                                                    HorizontalAlignment="Left"
+                                                    Content="{Binding ActionLabel}"
+                                                    Theme="{Binding ActionStyle, Converter={x:Static views:BindConvert.Theme}}"
+                                                    Command="{Binding UpdateCommand}"
+                                                    IsVisible="{Binding ActionVisibility}" />
+                                                <Button Height="32" HorizontalAlignment="Left" Content="Retry" Command="{Binding UpdateCommand}" IsVisible="{Binding FailedVisibility}" />
+                                                <Button
+                                                    Height="32"
+                                                    HorizontalAlignment="Left"
+                                                    Content="Sign in to RestedXP"
+                                                    Command="{Binding RestedXpSignInCommand}"
+                                                    IsVisible="{Binding RestedXpSignInVisibility}" />
+                                            </Panel>
+
+                                            <Button
+                                                Grid.Column="6"
+                                                Width="32"
+                                                Height="32"
+                                                Padding="0"
+                                                VerticalAlignment="Center"
+                                                AutomationProperties.Name="More options"
+                                                ToolTip.Tip="More"
+                                                Flyout="{StaticResource RowMenu}"
+                                                IsVisible="{Binding OverflowVisibility}">
+                                                <TextBlock Classes="Glyph" Text="{StaticResource Glyph.More}" FontSize="14" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+
+                                <DataTemplate DataType="vm:LocalAddonRowViewModel">
+                                    <Border
+                                        Classes="TableRow"
+                                        AttachedToVisualTree="OnRowAttached"
+                                        DetachedFromVisualTree="OnRowDetached"
+                                        DataContextChanged="OnRowDataContextChanged">
+                                        <Border.Resources>
+                                            <MenuFlyout x:Key="RowMenu" Placement="BottomEdgeAlignedRight">
+                                                <MenuItem Header="{Binding AdoptMenuHeader}" Command="{Binding AdoptCommand}" IsVisible="{Binding AdoptFromMenuVisibility}" />
+                                                <MenuItem Header="{Binding HideLabel}" Command="{Binding ToggleHiddenCommand}" />
+                                                <MenuItem Header="Open folder" Command="{Binding OpenFolderCommand}" />
+                                                <Separator />
+                                                <MenuItem Classes="Critical" Header="Uninstall" Command="{Binding UninstallCommand}" />
+                                            </MenuFlyout>
+                                        </Border.Resources>
+                                        <Border.ContextFlyout>
+                                            <StaticResource ResourceKey="RowMenu" />
+                                        </Border.ContextFlyout>
+                                        <Grid ColumnDefinitions="30,3*,2*,1.2*,1*,*,32" ColumnSpacing="12">
+                                            <Border
+                                                Width="30"
+                                                Height="30"
+                                                VerticalAlignment="Center"
+                                                CornerRadius="6"
+                                                ClipToBounds="True"
+                                                Background="{DynamicResource ChipBrush}">
+                                                <Panel>
+                                                    <TextBlock
+                                                        Text="{Binding Initials}"
+                                                        FontSize="12"
+                                                        FontWeight="Bold"
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        Foreground="{Binding InitialsColor, Converter={x:Static views:BindConvert.ColorBrush}}" />
+                                                    <Image Source="{Binding Icon, Converter={x:Static views:BindConvert.Image}}" Stretch="UniformToFill" />
+                                                </Panel>
+                                            </Border>
+
+                                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                <Grid HorizontalAlignment="Left" ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                                    <TextBlock
+                                                        Text="{Binding DisplayName}"
+                                                        views:MatchHighlight.Match="{Binding NameMatch}"
+                                                        FontSize="13.5"
+                                                        TextWrapping="NoWrap"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        ToolTip.Tip="{Binding DisplayName}"
+                                                        VerticalAlignment="Center" />
+                                                    <Button
+                                                        Grid.Column="1"
+                                                        Classes="Subtle"
+                                                        Width="22"
+                                                        Height="22"
+                                                        MinHeight="0"
+                                                        Padding="0"
+                                                        AutomationProperties.Name="Out of date for this client"
+                                                        ToolTip.Tip="{Binding OutOfDateTip}"
+                                                        IsVisible="{Binding OutOfDateVisibility}">
+                                                        <TextBlock Classes="Glyph" Text="{StaticResource Glyph.Warning}" FontSize="13" Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    </Button>
+                                                </Grid>
+                                                <Grid HorizontalAlignment="Left" ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                                    <TextBlock
+                                                        Text="{Binding FolderName}"
+                                                        FontFamily="{StaticResource MonoFontFamily}"
+                                                        FontSize="11"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        VerticalAlignment="Center"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                    <HyperlinkButton
+                                                        Grid.Column="1"
+                                                        Padding="2,0"
+                                                        MinHeight="0"
+                                                        FontFamily="{StaticResource MonoFontFamily}"
+                                                        FontSize="11"
+                                                        VerticalAlignment="Center"
+                                                        AutomationProperties.Name="Show the other installed folders"
+                                                        Click="OnExtraFoldersClick"
+                                                        IsVisible="{Binding ExtraFoldersVisibility}">
+                                                        <TextBlock Text="{Binding ExtraFoldersText}" />
+                                                    </HyperlinkButton>
+                                                </Grid>
+                                                <TextBlock
+                                                    Classes="Caption"
+                                                    Text="{Binding FailureMessage}"
+                                                    TextWrapping="Wrap"
+                                                    Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                                                    IsVisible="{Binding FailedVisibility}" />
+                                            </StackPanel>
+
+                                            <ContentControl
+                                                Grid.Column="2"
+                                                Focusable="{Binding HasVersionTip}"
+                                                VerticalAlignment="Center"
+                                                HorizontalAlignment="Left"
+                                                AutomationProperties.Name="{Binding VersionTip}"
+                                                ToolTip.Tip="{Binding VersionTip}">
+                                                <TextBlock
+                                                    Text="{Binding Version}"
+                                                    FontFamily="{StaticResource MonoFontFamily}"
+                                                    FontSize="11.5"
+                                                    TextTrimming="CharacterEllipsis"
+                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            </ContentControl>
+
+                                            <TextBlock
+                                                Grid.Column="3"
+                                                Text="-"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+
+                                            <TextBlock
+                                                Grid.Column="4"
+                                                Text="{Binding Source}"
+                                                TextTrimming="CharacterEllipsis"
+                                                FontSize="12.5"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+
+                                            <TextBlock
+                                                Grid.Column="5"
+                                                Text="-"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                IsVisible="{Binding StatusDashVisibility}" />
+                                            <Border
+                                                Grid.Column="5"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Center"
+                                                CornerRadius="4"
+                                                Padding="8,2"
+                                                Background="{DynamicResource ChipBrush}"
+                                                IsVisible="{Binding HiddenPillVisibility}">
+                                                <TextBlock Text="Hidden" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            </Border>
+                                            <Button
+                                                Grid.Column="5"
+                                                Height="32"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Center"
+                                                Theme="{StaticResource CautionButtonStyle}"
+                                                CornerRadius="4"
+                                                Content="Adopt"
+                                                AutomationProperties.Name="{Binding AdoptAccessibleName}"
+                                                Command="{Binding AdoptCommand}"
+                                                IsVisible="{Binding AdoptVisibility}" />
+
+                                            <Button
+                                                Grid.Column="6"
+                                                Width="32"
+                                                Height="32"
+                                                Padding="0"
+                                                VerticalAlignment="Center"
+                                                AutomationProperties.Name="More options"
+                                                ToolTip.Tip="More"
+                                                Flyout="{StaticResource RowMenu}">
+                                                <TextBlock Classes="Glyph" Text="{StaticResource Glyph.More}" FontSize="14" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.DataTemplates>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+</UserControl>

@@ -1,0 +1,26 @@
+<ui:FAContentDialog
+    x:Class="Steward.Desktop.Views.SubAddonsDialog"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="using:FluentAvalonia.UI.Controls"
+    xmlns:views="using:Steward.Desktop.Views"
+    CloseButtonText="Close"
+    DefaultButton="Close">
+
+    <ui:FAContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">960</x:Double>
+    </ui:FAContentDialog.Resources>
+
+    <StackPanel Spacing="12" Width="880">
+        <Border CornerRadius="8" Background="{DynamicResource LayerFillColorDefaultBrush}">
+            <views:AddonTable x:Name="Table" Classes="Fixed" MaxHeight="420" />
+        </Border>
+
+        <StackPanel x:Name="ChangelogPanel" Spacing="4" IsVisible="False">
+            <TextBlock x:Name="ChangelogCaption" Classes="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            <ScrollViewer MaxHeight="220">
+                <views:ChangelogView x:Name="ChangelogHost" />
+            </ScrollViewer>
+        </StackPanel>
+    </StackPanel>
+</ui:FAContentDialog>
