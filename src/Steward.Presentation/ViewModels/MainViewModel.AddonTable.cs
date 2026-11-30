@@ -58,6 +58,9 @@ public sealed partial class MainViewModel
         nameof(LaunchGameVisibility),
         nameof(MissingInstallVisibility),
         nameof(MissingInstallBody),
+        nameof(SubAddonsVisibility),
+        nameof(SubAddonsTitle),
+        nameof(FilterSegmentsVisibility),
     ];
 
     private string? _sortKey;
@@ -79,6 +82,22 @@ public sealed partial class MainViewModel
 
     [ObservableProperty]
     public partial WowInstallViewModel? SelectedInstall { get; set; }
+
+    [ObservableProperty]
+    public partial AddonRowViewModel? SubAddonsParent { get; private set; }
+
+    public bool SubAddonsVisibility => SubAddonsParent is not null && TableVisibility;
+
+    public string SubAddonsTitle => $"{SubAddonsParent?.DisplayName} sub-addons";
+
+    public bool FilterSegmentsVisibility => SubAddonsParent is null && TableVisibility;
+
+    public void OpenSubAddons(AddonRowViewModel row) => SubAddonsParent = row.HasChildren ? row : null;
+
+    [RelayCommand]
+    private void CloseSubAddons() => SubAddonsParent = null;
+
+    partial void OnSubAddonsParentChanged(AddonRowViewModel? value) => Resort();
 
     [ObservableProperty]
     public partial string FilterText { get; set; } = "";
@@ -158,6 +177,7 @@ public sealed partial class MainViewModel
 
     partial void OnSelectedInstallChanged(WowInstallViewModel? value)
     {
+        SubAddonsParent = null;
         foreach (var install in Installs)
         {
             install.IsSelected = install == value;
@@ -215,11 +235,19 @@ public sealed partial class MainViewModel
             return;
         }
 
-        IEnumerable<IAddonTableRow> rows = SelectedInstall is { HasGameVersion: true, IsMissing: false } install ? install.TableRows : [];
-        rows = FilterIndex switch
+        var visible = SelectedInstall is { HasGameVersion: true, IsMissing: false } install ? install : null;
+        if (SubAddonsParent is { } stale && (visible is null || !stale.HasChildren || !visible.TopRows.Contains(stale)))
         {
-            FilterHidden => rows.Where(row => row.IsHidden),
-            FilterUpdates => rows.Where(row => row.IsPendingUpdate),
+            SubAddonsParent = null;
+            return;
+        }
+
+        IEnumerable<IAddonTableRow> rows = SubAddonsParent is { } parent ? parent.Children : visible is null ? [] : visible.TableRows;
+        rows = (SubAddonsParent, FilterIndex) switch
+        {
+            ({ }, _) => rows,
+            (_, FilterHidden) => rows.Where(row => row.IsHidden),
+            (_, FilterUpdates) => rows.Where(row => row.IsPendingUpdate),
             _ => rows.Where(row => !row.IsHidden),
         };
 

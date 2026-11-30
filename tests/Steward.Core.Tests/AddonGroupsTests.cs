@@ -41,13 +41,37 @@ public sealed class AddonGroupsTests
     }
 
     [Theory]
-    [InlineData(true, false, false, true)]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, true, false, false)]
-    [InlineData(true, false, true, false)]
-    public void IsRolledUp_SkipsAHiddenIgnoredOrUndistributableChild(bool distributable, bool hidden, bool ignored, bool expected)
+    [InlineData(true, false, false, false, false, true)]
+    [InlineData(false, false, false, false, false, false)]
+    [InlineData(true, true, false, false, false, false)]
+    [InlineData(true, false, true, false, false, false)]
+    [InlineData(true, false, false, true, true, true)]
+    [InlineData(true, false, false, false, true, false)]
+    public void IsRolledUp_SkipsAHiddenIgnoredUndistributableOrOptedOutChild(bool distributable, bool hidden, bool ignored, bool installed, bool offered, bool expected)
     {
-        Assert.Equal(expected, AddonGroups.IsRolledUp(distributable, hidden, ignored));
+        Assert.Equal(expected, AddonGroups.IsRolledUp(distributable, hidden, ignored, installed, offered));
+    }
+
+    [Fact]
+    public void OfferedSubAddon_InstallsOnceAndStaysOutAfterAnUninstall()
+    {
+        var state = new AppState([], []) { OfferedSubAddons = [] };
+        var key = AppStateStore.Key(@"C:\wow\_forever_", ActionBars.Id);
+
+        bool ParentNeedsUpdate(bool installed, bool hasUpdate) =>
+            AddonGroups.NeedsUpdate(false, true, AddonGroups.IsRolledUp(true, false, false, installed, AddonGroups.IsOffered(state, key)) ? [(installed, hasUpdate)] : []);
+
+        Assert.True(ParentNeedsUpdate(installed: false, hasUpdate: true));
+
+        Assert.True(AddonGroups.Offer(state, key));
+        Assert.False(ParentNeedsUpdate(installed: true, hasUpdate: false));
+        Assert.True(ParentNeedsUpdate(installed: true, hasUpdate: true));
+
+        Assert.False(AddonGroups.Offer(state, key));
+        Assert.False(ParentNeedsUpdate(installed: false, hasUpdate: true));
+
+        AddonGroups.Withdraw(state, key.ToUpperInvariant());
+        Assert.True(ParentNeedsUpdate(installed: false, hasUpdate: true));
     }
 
     [Fact]

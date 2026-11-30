@@ -125,6 +125,7 @@ public static class AccessLoss
 
             state.Installs.Remove(key);
             state.IgnoredAddons.RemoveAll(ignored => string.Equals(ignored, key, StringComparison.OrdinalIgnoreCase));
+            AddonGroups.Withdraw(state, key);
             state.LostAccess.Remove(key);
             removed.Add(entry);
         }

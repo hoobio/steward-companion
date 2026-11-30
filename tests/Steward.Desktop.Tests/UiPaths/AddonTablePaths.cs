@@ -76,7 +76,7 @@ public sealed class AddonTablePaths(AvaloniaSession session)
         world.Step(13, "Steward overflow menu (auto-install)", () =>
         {
             Click(More(world, "Steward"));
-            Assert.Equal(["Open folder", "Settings", "Reinstall"], MenuHeaders(world));
+            Assert.Equal(["Sub-addons", "Open folder", "Settings", "Reinstall"], MenuHeaders(world));
         });
 
         world.Step(14, "second click on the More button closes the menu", () =>
@@ -255,64 +255,63 @@ public sealed class AddonTablePaths(AvaloniaSession session)
     });
 
     [Fact]
-    public void P032_P035_folders_dialog() => session.Run(() =>
+    public void P032_P035_sub_addons_view() => session.Run(() =>
     {
-        using var world = new UiPathWorld(session, "addons-folders");
+        using var world = new UiPathWorld(session, "addons-sub-addons");
 
-        world.Step(32, "Steward folders dialog with the Released tooltip", () =>
+        world.Step(32, "the Steward folders link opens its sub-addons in the table", () =>
         {
-            OpenFolders(world);
-            var released = Released(world, "Steward: Guides");
-            Hover(released);
-            Assert.True(ToolTip.GetIsOpen(released));
-            Assert.Contains("2026", Tip(released), StringComparison.Ordinal);
+            Click(In(Row(world, "Steward"), "Show the other installed folders"));
+            WaitFor(() => world.Main.SubAddonsParent?.DisplayName == "Steward");
+            Pump();
+            var names = world.Main.TableRows.Select(row => row.DisplayName).ToList();
+            Assert.Contains("Steward: Guides", names);
+            Assert.Contains("Steward: Journey", names);
+            Assert.DoesNotContain("BugSack", names);
         });
 
-        world.Step(33, "a click through the Released tooltip opens the changelog", () =>
+        world.Step(33, "a sub-addon's version opens its own changelog", () =>
         {
-            Assert.All(world.Window.OpenedPopups.Where(popup => popup.Child is ToolTip), popup => Assert.False(popup.IsHitTestVisible));
-            Click(world.Find<Button>(button => AutomationProperties.GetName(button) == "Changelog for Steward: Guides"));
-            world.WaitForDialog<ChangelogDialog>();
-        });
-
-        world.Step(34, "folders dialog re-shown after the changelog keeps Tab inside", () =>
-        {
-            world.Press(Key.Escape);
-            var dialog = WaitForFolders(world);
-            for (var i = 0; i < 6; i++)
-            {
-                world.Press(Key.Tab);
-                Assert.True(dialog.IsVisualAncestorOf((Visual)world.Focused!), $"Tab left the dialog for {world.Focused}");
-            }
-
-            Click(world.Find<Button>(button => AutomationProperties.GetName(button) == "Changelog for Steward: Journey"));
-            world.WaitForDialog<ChangelogDialog>();
-            world.Press(Key.Escape);
-            WaitForFolders(world);
-        });
-
-        world.Step(35, "Escape closes the re-shown folders dialog", () =>
-        {
+            Click(In(Row(world, "Steward: Guides"), "Changelog"));
+            Assert.Contains("Steward: Guides", Text(world.WaitForDialog<ChangelogDialog>()), StringComparison.Ordinal);
             world.Press(Key.Escape);
             world.WaitForNoDialog();
         });
 
-        world.Step("X2", "folders dialog re-shown five times, each through the Released tooltip", () =>
+        world.Step(34, "the breadcrumb returns to the addons table", () =>
         {
-            OpenFolders(world);
-            for (var i = 0; i < 5; i++)
-            {
-                var released = Released(world, "Steward: Guides");
-                Hover(released);
-                Assert.True(ToolTip.GetIsOpen(released));
-                Click(world.Find<Button>(button => AutomationProperties.GetName(button) == "Changelog for Steward: Guides"));
-                world.WaitForDialog<ChangelogDialog>();
-                world.Press(Key.Escape);
-                WaitForFolders(world);
-            }
+            Click(world.Find<HyperlinkButton>(button => AutomationProperties.GetName(button) == "Back to Addons"));
+            WaitFor(() => world.Main.SubAddonsParent is null);
+            Pump();
+            Assert.Contains(world.Main.TableRows, row => row.DisplayName == "BugSack");
+        });
 
-            world.Press(Key.Escape);
+        world.Step(35, "Sub-addons in the row menu opens the same view", () =>
+        {
+            Click(More(world, "Steward"));
+            Click(world.Find<MenuItem>(item => item.Header as string == "Sub-addons"));
+            WaitFor(() => world.Main.SubAddonsParent?.DisplayName == "Steward");
+            Pump();
+        });
+
+        world.Step(36, "an uninstalled sub-addon stays uninstalled through a check", () =>
+        {
+            var journey = Path.Combine(world.BetaAddOns, "StewardJourney");
+            Click(More(world, "Steward: Journey"));
+            Click(world.Find<MenuItem>(item => item.Header as string == "Uninstall"));
+            Click(DialogButton(world.OpenDialog(), "PrimaryButton"));
             world.WaitForNoDialog();
+            WaitFor(() => !Directory.Exists(journey));
+            world.Main.RefreshCommand.Execute(null);
+            WaitFor(() => !world.Main.RefreshCommand.IsRunning && !world.Main.IsAnyRowBusy);
+            Pump();
+            var row = (AddonRowViewModel)world.Main.TableRows.Single(row => row.DisplayName == "Steward: Journey");
+            Assert.Equal("Install", row.ActionLabel);
+            Assert.False(world.Main.SubAddonsParent!.IsPendingUpdate);
+            Assert.False(Directory.Exists(journey));
+            world.Main.CloseSubAddonsCommand.Execute(null);
+            WaitFor(() => world.Main.SubAddonsParent is null);
+            Pump();
         });
 
         world.Step("X4", "tooltip-then-click three times in the table", () =>
@@ -411,26 +410,5 @@ public sealed class AddonTablePaths(AvaloniaSession session)
         Click(More(world, "BugSack"));
         Click(world.Find<MenuItem>(item => item.Header as string == "Uninstall"));
         world.WaitForDialog();
-    }
-
-    private static void OpenFolders(UiPathWorld world)
-    {
-        Click(In(Row(world, "Steward"), "Show the other installed folders"));
-        WaitForFolders(world);
-    }
-
-    private static AddonFoldersDialog WaitForFolders(UiPathWorld world)
-    {
-        var dialog = world.WaitForDialog<AddonFoldersDialog>();
-        WaitFor(() => dialog.RowsLoaded.IsCompleted);
-        Pump();
-        return dialog;
-    }
-
-    private static TextBlock Released(UiPathWorld world, string addon)
-    {
-        var dialog = world.Find<AddonFoldersDialog>(_ => true);
-        var row = dialog.GetVisualDescendants().OfType<Grid>().First(grid => grid.Children.OfType<Grid>().Any(title => Text(title) == addon));
-        return row.GetVisualDescendants().OfType<TextBlock>().First(text => ToolTip.GetTip(text) is string tip && tip.Length > 0 && (text.Text?.StartsWith("Released", StringComparison.Ordinal) == true || text.Text?.StartsWith("Updated", StringComparison.Ordinal) == true));
     }
 }

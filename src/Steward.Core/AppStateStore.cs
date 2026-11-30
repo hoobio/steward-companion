@@ -177,6 +177,9 @@ public sealed class AppStateStore
             KeptLocalAddons = (state.KeptLocalAddons ?? [])
                 .Where(entry => !entry.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 .ToList(),
+            OfferedSubAddons = (state.OfferedSubAddons ?? [])
+                .Where(entry => !entry.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                .ToList(),
             DeclinedRetiredAddons = (state.DeclinedRetiredAddons ?? [])
                 .Where(entry => !entry.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 .ToList(),
@@ -219,6 +222,7 @@ public sealed class AppStateStore
         InstallProducts = new Dictionary<string, string>(state.InstallProducts ?? [], StringComparer.OrdinalIgnoreCase),
         IgnoredAddons = [.. state.IgnoredAddons ?? []],
         KeptLocalAddons = [.. state.KeptLocalAddons ?? []],
+        OfferedSubAddons = [.. state.OfferedSubAddons ?? []],
         DeclinedRetiredAddons = [.. state.DeclinedRetiredAddons ?? []],
         LegacyRestedXpGuideChoice = null,
         DismissedBanners = new Dictionary<string, int>(state.DismissedBanners ?? [], StringComparer.Ordinal),

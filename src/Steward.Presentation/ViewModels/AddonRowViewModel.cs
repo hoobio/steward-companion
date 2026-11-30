@@ -105,6 +105,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         nameof(ExtraFoldersText),
         nameof(ExtraFoldersVisibility),
         nameof(IsDistributable),
+        nameof(HasChildren),
     ];
 
     private static readonly string[] ChildTriggers =
@@ -119,6 +120,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         nameof(IsHidden),
         nameof(IsIgnored),
         nameof(IsDistributable),
+        nameof(IsOffered),
     ];
 
     private IReadOnlyList<AddonRowViewModel> _children = [];
@@ -186,6 +188,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         var state = stateStore.Load();
         IsHidden = state.HiddenAddons.Contains(addon.Id, StringComparer.OrdinalIgnoreCase);
         IsIgnored = state.IgnoredAddons.Contains(Key, StringComparer.OrdinalIgnoreCase);
+        IsOffered = AddonGroups.IsOffered(state, Key);
         RefreshInstalledVersion();
     }
 
@@ -231,6 +234,17 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
     public bool IsFolded { get; set; }
 
     public bool HasChild(AddonRowViewModel row) => _children.Contains(row);
+
+    public IReadOnlyList<AddonRowViewModel> Children => _children;
+
+    public bool HasChildren => _children.Count > 0;
+
+    public bool IsSubAddon => _addon.Parent is not null;
+
+    [ObservableProperty]
+    public partial bool IsOffered { get; internal set; }
+
+    partial void OnIsOfferedChanged(bool value) => NotifyDerived();
 
     [ObservableProperty]
     public partial bool IsInstallGated { get; set; }
@@ -352,13 +366,13 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         && !ActionVisibility && State != AddonRowState.Failed;
 
     public bool CanAutoApply => IsAdmin && IsDistributable
-        && (State == AddonRowState.UpdateAvailable || (State == AddonRowState.Missing && _addon.AutoInstall));
+        && (State == AddonRowState.UpdateAvailable || (State == AddonRowState.Missing && _addon.AutoInstall && !IsOffered));
 
     public bool HasUpdateAvailable => AddonGroups.NeedsUpdate(
         HasOwnUpdate, IsInstalled, RolledUpChildren.Select(child => (child.IsInstalled, child.HasOwnUpdate)));
 
     private IEnumerable<AddonRowViewModel> RolledUpChildren =>
-        _children.Where(child => !child.IsInstallGated && AddonGroups.IsRolledUp(child.IsDistributable, child.IsHidden, child.IsIgnored));
+        _children.Where(child => !child.IsInstallGated && AddonGroups.IsRolledUp(child.IsDistributable, child.IsHidden, child.IsIgnored, child.IsInstalled, child.IsOffered));
 
     private bool HasOwnUpdate =>
         _status?.Release is { } release && Channel is not null && TocFile.HasUpdate(release.Version, InstalledVersion);
@@ -509,7 +523,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
     private IReadOnlyList<ChangelogBlock> CombineChangelog() =>
         Changelogs.Combine(
             (_status?.Release, HasOwnUpdate),
-            [.. _children.Select(child => (child.DisplayName, child._status?.Release, child.HasOwnUpdate && RolledUpChildren.Contains(child)))]);
+            [.. _children.Where(child => child.IsInstalled || !child.IsOffered).Select(child => (child.DisplayName, child._status?.Release, child.HasOwnUpdate && RolledUpChildren.Contains(child)))]);
 
     public bool HasChangelog =>
         Changelog.Count > 0 && (VersionPairVisibility || CurrentVersionVisibility);
@@ -561,7 +575,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
 
     public bool UninstallErrorVisibility => UninstallError is not null && State != AddonRowState.Failed;
 
-    public bool UninstallVisibility => IsInstalled && !IsGroupBusy && CanIgnoreOrHide;
+    public bool UninstallVisibility => IsInstalled && !IsGroupBusy && (CanIgnoreOrHide || (IsSubAddon && RequiredBy is null));
 
     public ManagedAddon Addon => _addon;
 
@@ -597,7 +611,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
     private bool RecordedChannelDiffers =>
         Record is { } record && Channel is not null && !string.Equals(record.Channel, Channel, StringComparison.OrdinalIgnoreCase);
 
-    private string Key => AppStateStore.Key(_install.FlavourPath, _addon.Id);
+    internal string Key => AppStateStore.Key(_install.FlavourPath, _addon.Id);
 
     private InstalledAddonRecord? Record => _record;
 
@@ -804,7 +818,13 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
 
             var state = _stateStore.Load();
             state.Installs[Key] = new InstalledAddonRecord(release.Version, channel, release.Sha256, DateTimeOffset.Now, folders, release.Requires);
+            if (IsSubAddon)
+            {
+                AddonGroups.Offer(state, Key);
+            }
+
             _stateStore.Save(state);
+            IsOffered = IsSubAddon;
             await InGameIcon.EnsureAsync(_platform, _updater, _install.AddOnsPath, _addon, _logger).ConfigureAwait(true);
             WriteThemeFile();
 
@@ -877,7 +897,23 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
                 state.IgnoredAddons.RemoveAll(key => string.Equals(key, member.Key, StringComparison.OrdinalIgnoreCase));
             }
 
+            if (IsSubAddon)
+            {
+                AddonGroups.Offer(state, Key);
+            }
+
+            foreach (var child in _children)
+            {
+                AddonGroups.Withdraw(state, child.Key);
+            }
+
             _stateStore.Save(state);
+            IsOffered = IsSubAddon;
+            foreach (var child in _children)
+            {
+                child.IsOffered = false;
+            }
+
             foreach (var member in members)
             {
                 member.IsIgnored = false;
@@ -902,7 +938,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
     private void OpenSettings() => _openSettings(this);
 
     [RelayCommand]
-    private void ChangeChannel() => _changeChannelRequested(AddonId);
+    private void ChangeChannel() => _changeChannelRequested(IsFolded && _addon.Parent is { } parent ? parent : AddonId);
 
     [RelayCommand]
     private void Unmanage()

@@ -391,6 +391,9 @@ public sealed record AppState(
     [JsonPropertyName("kept_local_addons")]
     public List<string> KeptLocalAddons { get; init; } = null!;
 
+    [JsonPropertyName("offered_sub_addons")]
+    public List<string> OfferedSubAddons { get; init; } = null!;
+
     [JsonPropertyName("addon_catalogue")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<CatalogueAddon>? AddonCatalogue { get; init; }

@@ -173,7 +173,7 @@
                         Theme="{StaticResource SegmentedStyle}"
                         SelectionMode="Single,AlwaysSelected"
                         VerticalAlignment="Center"
-                        IsVisible="{Binding TableVisibility}"
+                        IsVisible="{Binding FilterSegmentsVisibility}"
                         SelectedIndex="{Binding FilterIndex, Mode=TwoWay}">
                         <ListBoxItem Content="All" />
                         <ListBoxItem AutomationProperties.Name="{Binding UpdatesSegmentLabel}">
@@ -342,6 +342,23 @@
                         </StackPanel>
                     </StackPanel>
                 </Grid>
+
+                <StackPanel Margin="0,16,0,0" Orientation="Horizontal" Spacing="8" IsVisible="{Binding SubAddonsVisibility}">
+                    <HyperlinkButton
+                        Padding="0"
+                        MinHeight="0"
+                        VerticalAlignment="Center"
+                        Content="Addons"
+                        AutomationProperties.Name="Back to Addons"
+                        Command="{Binding CloseSubAddonsCommand}" />
+                    <TextBlock
+                        Classes="Glyph"
+                        Text="{StaticResource Glyph.ChevronRight}"
+                        FontSize="10"
+                        VerticalAlignment="Center"
+                        Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    <TextBlock Classes="BodyStrong" Text="{Binding SubAddonsTitle}" VerticalAlignment="Center" />
+                </StackPanel>
             </StackPanel>
 
             <Border
@@ -416,6 +433,7 @@
                                         DataContextChanged="OnRowDataContextChanged">
                                         <Border.Resources>
                                             <MenuFlyout x:Key="RowMenu" Placement="BottomEdgeAlignedRight">
+                                                <MenuItem Header="Sub-addons" Click="OnSubAddonsClick" IsVisible="{Binding HasChildren}" />
                                                 <MenuItem Header="{Binding IgnoreLabel}" Command="{Binding ToggleIgnoredCommand}" IsVisible="{Binding IgnoreVisibility}" />
                                                 <MenuItem Header="Change channel" Command="{Binding ChangeChannelCommand}" IsVisible="{Binding ChannelChipVisibility}" />
                                                 <MenuItem Header="{Binding HideLabel}" Command="{Binding ToggleHiddenCommand}" IsVisible="{Binding HideVisibility}" />

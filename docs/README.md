@@ -45,3 +45,4 @@ When you add, move or empty a doc, update its line below in the same change.
 | [design/roster-sync.md](design/roster-sync.md) | Roster sync contract between steward-server, the app and the addon: the sync document route, the JSON to Lua converter, the file overlay, sign-out and freshness |
 | [design/sync.md](design/sync.md) | Sync page design |
 | [adr/0001-server-defined-sync-payload.md](adr/0001-server-defined-sync-payload.md) | The server defines the `StewardSync.lua` payload and the app converts it generically |
+| [adr/0002-sub-addons-install-once.md](adr/0002-sub-addons-install-once.md) | A sub-addon installs once per install, and a user uninstall stays |

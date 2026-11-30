@@ -339,8 +339,30 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             row.SetChildren([.. AddonRows.Where(child => foldedInto.TryGetValue(child.AddonId, out var parent) && string.Equals(parent, row.AddonId, StringComparison.OrdinalIgnoreCase))]);
         }
 
+        OfferInstalledSubAddons();
         RefreshRequired();
         RaiseRowsChanged();
+    }
+
+    private void OfferInstalledSubAddons()
+    {
+        var found = AddonRows.Where(row => row.IsSubAddon && row.IsInstalled && !row.IsOffered).ToList();
+        if (found.Count == 0)
+        {
+            return;
+        }
+
+        var state = _stateStore.Load();
+        foreach (var row in found)
+        {
+            AddonGroups.Offer(state, row.Key);
+        }
+
+        _stateStore.Save(state);
+        foreach (var row in found)
+        {
+            row.IsOffered = true;
+        }
     }
 
     public async Task RescanLocalAsync()
@@ -368,6 +390,7 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
                         row.RefreshInstalledVersion();
                     }
 
+                    OfferInstalledSubAddons();
                     _reconcileProviderAddons(this, []);
                     ApplyLocalScan(generation, scanned, identified);
                 }

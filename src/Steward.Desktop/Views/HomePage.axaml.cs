@@ -389,6 +389,12 @@ public sealed partial class HomePage : UserControl
     {
         if (DataItem<IAddonTableRow>(sender, nameof(OnExtraFoldersClick)) is { } row)
         {
+            if (row is AddonRowViewModel { HasChildren: true } parent)
+            {
+                ViewModel.OpenSubAddons(parent);
+                return;
+            }
+
             var dialog = new AddonFoldersDialog(row.DisplayName, row.ExtraFolders, ViewModel.Platform, ViewModel.Logger);
             await AppDialogs.ShowAsync(dialog, Owner);
             while (dialog.ChangelogRequest is { } folder)
@@ -397,6 +403,14 @@ public sealed partial class HomePage : UserControl
                 await AppDialogs.ShowAsync(new ChangelogDialog(folder.ChangelogTitle ?? folder.Folder, folder.Changelog!, folder.ReleasedTip), Owner);
                 await AppDialogs.ShowAsync(dialog, Owner);
             }
+        }
+    }
+
+    private void OnSubAddonsClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataItem<AddonRowViewModel>(sender, nameof(OnSubAddonsClick)) is { } row)
+        {
+            ViewModel.OpenSubAddons(row);
         }
     }
 
