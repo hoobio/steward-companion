@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.36.0](https://github.com/hoobio/steward-companion/compare/v0.35.1...v0.36.0) (2026-11-30)
+
+
+### Features
+
+* ✨ RestedXP sign-in uses an embedded web view and steward-server keeps the session alive ([f98f116](https://github.com/hoobio/steward-companion/commit/f98f116844664a18020f050c25a6a5a66126b007))
+* ✨ Sub-addons open in their own table view, and a sub-addon installs once per install so an uninstall stays ([5407e6d](https://github.com/hoobio/steward-companion/commit/5407e6d6dffa8b5717c4ccfe6f2429f46852da1f))
+* ✨ The companion forwards each character's guild roster notes and an officer's in-game Discord link edits, and tells the addon it does ([6085ce1](https://github.com/hoobio/steward-companion/commit/6085ce1867ae4f723c36b33afac9a2a39720f87f))
+* ✨ the officer push carries the addon's guild invite log as guildInvites ([ce0e329](https://github.com/hoobio/steward-companion/commit/ce0e329bb1e285d4b791bece214bc69d309ef62c))
+
+
+### Bug Fixes
+
+* ✨ A required addon can be uninstalled, taking every installed addon that needs it after a warning that names them, with Undo ([013a246](https://github.com/hoobio/steward-companion/commit/013a2465eb28ef9581ae913825ba99e6cddd0f7e))
+* 💄 A click on the dimmed overlay closes the top dialog as its Close button does, unless the dialog is busy ([0e32776](https://github.com/hoobio/steward-companion/commit/0e32776703cb3282de4af20bfcbf557152c226cf))
+* 💄 Sub-addons open in a dialog with the addon table instead of a drill-in page ([3ff30e8](https://github.com/hoobio/steward-companion/commit/3ff30e88d5c85fdacfc4f59f872c2a1b2b5f1ccb))
+
 ## [0.35.1](https://github.com/hoobio/steward-companion/compare/v0.35.0...v0.35.1) (2026-11-21)
 
 
