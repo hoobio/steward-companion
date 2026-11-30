@@ -431,7 +431,7 @@ public sealed partial class MainViewModel
         ShowConfirmDialog is { } show
         && await show($"Uninstall {name}?", $"This deletes {folders} from {installLabel}'s AddOns folder.\n\n{warning}", "Uninstall").ConfigureAwait(true);
 
-    private void ShowUninstallUndo(WowInstallViewModel install, IReadOnlyList<AddonRowViewModel> removed)
+    internal void ShowUninstallUndo(WowInstallViewModel install, IReadOnlyList<AddonRowViewModel> removed)
     {
         _localBanners.RemoveAll(banner => banner.Id == UninstallUndoBannerId);
         ShowLocalInfoBanner(
