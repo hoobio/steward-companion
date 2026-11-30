@@ -46,12 +46,6 @@ public static class StewardServices
             ?? throw new InvalidOperationException("RestedXp:AccountBaseUrl is not configured");
         var restedXpGuidesUrl = builder.Configuration["RestedXp:GuidesBaseUrl"]
             ?? throw new InvalidOperationException("RestedXp:GuidesBaseUrl is not configured");
-        var keycloakTokenUrl = builder.Configuration["RestedXp:Keycloak:TokenUrl"]
-            ?? throw new InvalidOperationException("RestedXp:Keycloak:TokenUrl is not configured");
-        var keycloakClientId = builder.Configuration["RestedXp:Keycloak:ClientId"]
-            ?? throw new InvalidOperationException("RestedXp:Keycloak:ClientId is not configured");
-        var keycloakScope = builder.Configuration["RestedXp:Keycloak:Scope"]
-            ?? throw new InvalidOperationException("RestedXp:Keycloak:Scope is not configured");
 
         var productPrefixes = builder.Configuration.GetSection("RestedXp:ProductPrefixes").Get<Dictionary<string, string[]>>()
             ?? throw new InvalidOperationException("RestedXp:ProductPrefixes is not configured");
@@ -120,12 +114,10 @@ public static class StewardServices
         builder.Services.AddSingleton(sp => new RestedXpClient(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("Addon"),
             restedXpAccountUrl,
-            restedXpGuidesUrl,
-            keycloakTokenUrl,
-            keycloakClientId,
-            keycloakScope));
+            restedXpGuidesUrl));
         builder.Services.AddSingleton(sp => new RestedXpService(
             sp.GetRequiredService<RestedXpClient>(),
+            sp.GetRequiredService<StewardClient>(),
             sp.GetRequiredService<AppStateStore>(),
             new Dictionary<string, string[]>(productPrefixes, StringComparer.OrdinalIgnoreCase),
             Path.Combine(dataFolder, "guides"),

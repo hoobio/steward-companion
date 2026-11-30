@@ -62,6 +62,78 @@ public sealed class StewardClient
             : me with { Addons = me.Addons is null ? null : [.. me.Addons.Where(AddonCatalogue.IsComplete)] };
     }
 
+    public async Task PostRestedXpSessionAsync(
+        string accessToken, string refreshToken, long expiresAtMs, CancellationToken cancellationToken)
+    {
+        using var response = await _httpClient
+            .PostAsJsonAsync(
+                $"{_baseUrl}/api/restedxp/session",
+                new RestedXpSessionRequest(accessToken, refreshToken, expiresAtMs),
+                CompanionJsonContext.Default.RestedXpSessionRequest,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new SessionExpiredException();
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                response.StatusCode == HttpStatusCode.BadRequest
+                    ? "RestedXP did not accept that sign-in. Try again."
+                    : $"POST /api/restedxp/session returned {(int)response.StatusCode} {response.StatusCode}",
+                null,
+                response.StatusCode);
+        }
+    }
+
+    public async Task<RestedXpAccessToken?> GetRestedXpTokenAsync(CancellationToken cancellationToken)
+    {
+        using var response = await _httpClient
+            .GetAsync($"{_baseUrl}/api/restedxp/token", cancellationToken)
+            .ConfigureAwait(false);
+
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new SessionExpiredException();
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"GET /api/restedxp/token returned {(int)response.StatusCode} {response.StatusCode}", null, response.StatusCode);
+        }
+
+        return await response.Content
+            .ReadFromJsonAsync(CompanionJsonContext.Default.RestedXpAccessToken, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task DeleteRestedXpSessionAsync(CancellationToken cancellationToken)
+    {
+        using var response = await _httpClient
+            .DeleteAsync($"{_baseUrl}/api/restedxp/session", cancellationToken)
+            .ConfigureAwait(false);
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new SessionExpiredException();
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"DELETE /api/restedxp/session returned {(int)response.StatusCode} {response.StatusCode}", null, response.StatusCode);
+        }
+    }
+
     // Works signed in or out, so a 401 is not a lost session here; the caller keeps its last good banner set on any failure.
     public async Task<IReadOnlyList<Banner>> GetBannersAsync(CancellationToken cancellationToken)
     {

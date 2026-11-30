@@ -78,6 +78,7 @@ public sealed partial class MainWindow : Window
             _ => AddonsItem,
         });
         ViewModel.ShowRestedXpSignIn = () => _ = ShowRestedXpSignInAsync();
+        ViewModel.RestedXp.ShowWebSignIn = () => RestedXpWebViewWindow.SignInAsync(this);
         ViewModel.ShowChannelDialog = channel => ShowDialogAsync(new ReleaseChannelDialog(channel));
         ViewModel.ShowConfirmDialog = ConfirmAsync;
         ViewModel.ShowLinkDialog = ShowMessageAsync;
@@ -531,7 +532,7 @@ public sealed partial class MainWindow : Window
 
     public async Task ShowRestedXpSignInAsync()
     {
-        await AppDialogs.ShowAsync(new RestedXpSignInDialog(ViewModel.RestedXp), this);
+        await ViewModel.RestedXp.SignInCommand.ExecuteAsync(null);
 
         if (ViewModel.RestedXp.IsSignedIn)
         {

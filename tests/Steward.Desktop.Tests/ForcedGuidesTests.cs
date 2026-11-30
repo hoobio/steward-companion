@@ -103,7 +103,8 @@ public sealed class ForcedGuidesTests : IDisposable
     }
 
     private RestedXpService NewService() => new(
-        new RestedXpClient(new HttpClient(), "https://account.test", "https://guides.test", "https://token.test", "client", "scope"),
+        new RestedXpClient(new HttpClient(), "https://account.test", "https://guides.test"),
+        new StewardClient(new HttpClient(), "https://api.test", "Steward/1.0.0 (test)"),
         new AppStateStore([], Path.Combine(_root, "state.json")),
         new Dictionary<string, string[]> { ["wowf"] = ["Forever"], ["wow"] = [""] },
         Path.Combine(_root, "guides"),

@@ -27,10 +27,10 @@ public sealed record GuideSyncResult(GuideSyncOutcome Outcome, DateTimeOffset Up
 public sealed class RestedXpService : IDisposable
 {
     private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan KeepAliveMargin = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(10);
 
     private readonly RestedXpClient _client;
+    private readonly StewardClient _stewardClient;
     private readonly AppStateStore _stateStore;
     private readonly IReadOnlyDictionary<string, string[]> _productPrefixes;
     private readonly string _cacheFolder;
@@ -38,16 +38,19 @@ public sealed class RestedXpService : IDisposable
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly ILogger<RestedXpService> _logger;
 
-    private string? _pendingPassword;
+    private string? _accessToken;
+    private DateTimeOffset _accessExpiresAt;
 
     public RestedXpService(
         RestedXpClient client,
+        StewardClient stewardClient,
         AppStateStore stateStore,
         IReadOnlyDictionary<string, string[]> productPrefixes,
         string cacheFolder,
         ILogger<RestedXpService> logger)
     {
         _client = client;
+        _stewardClient = stewardClient;
         _stateStore = stateStore;
         _productPrefixes = productPrefixes;
         _logger = logger;
@@ -115,44 +118,37 @@ public sealed class RestedXpService : IDisposable
         }
     }
 
-    public async Task<bool> SignInAsync(string username, string password, CancellationToken cancellationToken)
+    public async Task CompleteSignInAsync(
+        string accessToken, string refreshToken, long expiresAtMs, string? username, CancellationToken cancellationToken)
     {
-        try
-        {
-            Store(username, await _client.SignInAsync(username, password, null, cancellationToken).ConfigureAwait(true));
-        }
-        catch (RestedXpMfaRequiredException)
-        {
-            _pendingPassword = password;
-            return true;
-        }
-
-        return false;
+        await _stewardClient.PostRestedXpSessionAsync(accessToken, refreshToken, expiresAtMs, cancellationToken).ConfigureAwait(true);
+        _accessToken = accessToken;
+        _accessExpiresAt = DateTimeOffset.FromUnixTimeMilliseconds(expiresAtMs);
+        Store(string.IsNullOrWhiteSpace(username) ? "RestedXP account" : username);
     }
-
-    public async Task VerifyMfaAsync(string username, string code, CancellationToken cancellationToken)
-    {
-        if (_pendingPassword is not { } password)
-        {
-            throw new RestedXpSignInException("Sign in again for a new code.");
-        }
-
-        try
-        {
-            Store(username, await _client.SignInAsync(username, password, code, cancellationToken).ConfigureAwait(true));
-        }
-        catch (RestedXpMfaRequiredException)
-        {
-            throw new RestedXpSignInException("That code was not accepted");
-        }
-    }
-
-    public void ForgetPendingPassword() => _pendingPassword = null;
 
     public void SignOut()
     {
+        _ = DeleteRemoteSessionAsync();
+        ClearLocal();
+    }
+
+    private async Task DeleteRemoteSessionAsync()
+    {
+        try
+        {
+            await _stewardClient.DeleteRestedXpSessionAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or SessionExpiredException or OperationCanceledException)
+        {
+            _logger.Warn(ex, "RestedXP session delete failed");
+        }
+    }
+
+    private void ClearLocal()
+    {
         Session = null;
-        _pendingPassword = null;
+        _accessToken = null;
         BattleTag = null;
         Products = [];
         ProductImages = new Dictionary<string, Uri>();
@@ -161,61 +157,52 @@ public sealed class RestedXpService : IDisposable
         _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpSession = null });
     }
 
-    public async Task EnsureFreshSessionAsync(bool forCall, CancellationToken cancellationToken)
+    public async Task<string?> AcquireAccessTokenAsync(CancellationToken cancellationToken)
     {
-        if (Session is not { } session)
+        if (Session is null)
         {
-            return;
+            return null;
         }
 
-        var now = DateTimeOffset.UtcNow;
-        if (session.RefreshExpiresAt is { } expiresAt && expiresAt <= now)
+        if (_accessToken is { } cached && _accessExpiresAt - DateTimeOffset.UtcNow > RefreshMargin)
         {
-            SignOut();
+            return cached;
+        }
+
+        var token = await _stewardClient.GetRestedXpTokenAsync(cancellationToken).ConfigureAwait(true);
+        if (token is null)
+        {
+            _logger.Info("RestedXP session is gone on the server");
+            ClearLocal();
             throw new RestedXpSessionExpiredException();
         }
 
-        // ponytail: an offline refresh token has no expiry, so only a bounded one is renewed near its end
-        var keepAlive = session.RefreshExpiresAt is { } deadline && deadline - now <= KeepAliveMargin;
-        var accessStale = forCall && session.AccessExpiresAt - now <= RefreshMargin;
-        if (!keepAlive && !accessStale)
-        {
-            return;
-        }
-
-        try
-        {
-            Store(session.Username, await _client.RefreshAsync(session.RefreshToken, cancellationToken).ConfigureAwait(true));
-        }
-        catch (RestedXpSessionExpiredException ex)
-        {
-            _logger.Warn(ex, "RestedXP session refresh failed, session expired");
-            SignOut();
-            throw;
-        }
+        _accessToken = token.AccessToken;
+        _accessExpiresAt = DateTimeOffset.FromUnixTimeMilliseconds(token.ExpiresAt);
+        return _accessToken;
     }
 
     public async Task LoadCatalogueAsync(CancellationToken cancellationToken)
     {
-        if (Session is not { } session)
-        {
-            return;
-        }
-
         try
         {
-            var products = await _client.GetProductsAsync(session, cancellationToken).ConfigureAwait(true);
+            if (await AcquireAccessTokenAsync(cancellationToken).ConfigureAwait(true) is not { } accessToken)
+            {
+                return;
+            }
+
+            var products = await _client.GetProductsAsync(accessToken, cancellationToken).ConfigureAwait(true);
             Products = [.. products.Select(p => p.ProductName)];
             ProductImages = products
                 .Where(p => Uri.TryCreate(p.ProductImageUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
                 .DistinctBy(p => p.ProductName, StringComparer.Ordinal)
                 .ToDictionary(p => p.ProductName, p => new Uri(p.ProductImageUrl!), StringComparer.Ordinal);
-            Timestamps = await _client.GetTimestampsAsync(session, cancellationToken).ConfigureAwait(true);
+            Timestamps = await _client.GetTimestampsAsync(accessToken, cancellationToken).ConfigureAwait(true);
             HasCatalogue = true;
         }
         catch (RestedXpSessionExpiredException)
         {
-            SignOut();
+            ClearLocal();
             throw;
         }
     }
@@ -473,7 +460,7 @@ public sealed class RestedXpService : IDisposable
 
     private async Task<(string? Guide, string? Tag, string? Error)> FetchAsync(string productName, long timestamp, CancellationToken cancellationToken)
     {
-        if (Session is not { } session)
+        if (Session is null)
         {
             return (null, null, null);
         }
@@ -485,9 +472,12 @@ public sealed class RestedXpService : IDisposable
 
         try
         {
-            await EnsureFreshSessionAsync(forCall: true, cancellationToken).ConfigureAwait(true);
-            session = Session ?? session;
-            var downloaded = await _client.DownloadGuideAsync(session, productName, cancellationToken).ConfigureAwait(true);
+            if (await AcquireAccessTokenAsync(cancellationToken).ConfigureAwait(true) is not { } accessToken)
+            {
+                return (null, null, null);
+            }
+
+            var downloaded = await _client.DownloadGuideAsync(accessToken, productName, cancellationToken).ConfigureAwait(true);
             if (string.IsNullOrWhiteSpace(downloaded.BnetTag))
             {
                 _lastFailure[productName] = DateTimeOffset.UtcNow;
@@ -499,10 +489,10 @@ public sealed class RestedXpService : IDisposable
         }
         catch (RestedXpSessionExpiredException)
         {
-            SignOut();
+            ClearLocal();
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or TaskCanceledException or SessionExpiredException)
         {
             _logger.Warn(ex, $"RestedXP guide fetch failed for {productName}");
             _lastFailure[productName] = DateTimeOffset.UtcNow;
@@ -510,11 +500,9 @@ public sealed class RestedXpService : IDisposable
         }
     }
 
-    private void Store(string username, RestedXpTokens tokens)
+    private void Store(string username)
     {
-        Session = new RestedXpSession(
-            username, tokens.AccessToken, tokens.RefreshToken, tokens.AccessExpiresAt, tokens.RefreshExpiresAt);
-        _pendingPassword = null;
+        Session = new RestedXpSession(username);
 
         var json = JsonSerializer.Serialize(Session, CompanionJsonContext.Default.RestedXpSession);
         if (SecretProtection.Protect(Encoding.UTF8.GetBytes(json), _logger) is not { } blob)

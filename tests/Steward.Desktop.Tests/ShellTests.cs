@@ -55,7 +55,6 @@ public sealed class ShellTests(AvaloniaSession session)
     {
         using var host = session.NewHost();
         var services = host.Services;
-        var main = services.GetRequiredService<MainViewModel>();
         var platform = services.GetRequiredService<AvaloniaPlatform>();
         var guild = new GuildOptionViewModel(new AdminGuild("1", "Forever Guild", null, 12, null), "Officer", platform);
 
@@ -66,7 +65,6 @@ public sealed class ShellTests(AvaloniaSession session)
                 new ChangelogDialog("Changes", []),
                 new ChooseGuildDialog([guild], guild),
                 new GetAddonsDialog(null!),
-                new RestedXpSignInDialog(main.RestedXp),
                 new BannerList(),
             },
             Assert.NotNull);

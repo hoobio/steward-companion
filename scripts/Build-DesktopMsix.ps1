@@ -22,6 +22,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# TODO: Avalonia.Controls.WebView needs the WebView2 Evergreen runtime on the machine; no manifest dependency is declared here and it is unverified for the Store package.
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $projectPath = Join-Path $repoRoot 'src\Steward.Desktop\Steward.Desktop.csproj'
 $manifestSource = Join-Path $repoRoot 'packaging\windows\Package.appxmanifest'

@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 using Steward.App.Services;
-using Steward.Desktop.Services;
+using Steward.Core;
 using Steward.Desktop.Views;
 
 namespace Steward.Desktop.Tests;
@@ -32,28 +32,26 @@ public sealed class GuidesTests(AvaloniaSession session)
     }, page => Assert.IsType<GuidesPage>(page));
 
     [Theory]
-    [InlineData("signin")]
-    [InlineData("signin-error")]
-    [InlineData("signin-busy")]
-    [InlineData("mfa")]
-    [InlineData("mfa-error")]
-    [InlineData("mfa-busy")]
-    public void Sign_in_dialog_renders_each_preview_scenario(string scenario)
-    {
-        Task? shown = null;
-        Render(scenario, window =>
-        {
-            var dialog = new RestedXpSignInDialog(window.ViewModel.RestedXp);
-            shown = AppDialogs.ShowAsync(dialog, window);
-            AvaloniaSession.WaitFor(() => dialog.IsLoaded);
-            return dialog;
-        }, dialog =>
-        {
-            var box = Assert.IsType<RestedXpSignInDialog>(dialog);
-            Assert.Equal(scenario.StartsWith("mfa", StringComparison.Ordinal), box.ViewModel.MfaVisibility);
-            AvaloniaSession.CloseDialog(box, shown!);
-        });
-    }
+    [InlineData("{\"token\":\"a\",\"refreshToken\":\"r\",\"user\":{\"username\":\"hoobi\",\"email\":\"h@example.com\"},\"expiresAt\":1234}", "a", "r", 1234L, "hoobi")]
+    [InlineData("%7B%22token%22%3A%22a%22%2C%22refreshToken%22%3A%22r%22%2C%22user%22%3A%7B%22email%22%3A%22h%40example.com%22%7D%2C%22expiresAt%22%3A5%7D", "a", "r", 5L, "h@example.com")]
+    [InlineData("{\"token\":\"a\",\"refreshToken\":\"r\"}", "a", "r", 0L, null)]
+    public void Cookie_value_parses_into_a_harvest(string raw, string token, string refreshToken, long expiresAt, string? username) =>
+        Assert.Equal(new RestedXpHarvest(token, refreshToken, expiresAt, username), RestedXpWebViewWindow.ParseCookie(raw));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("{\"token\":\"a\"}")]
+    [InlineData("{\"token\":\"\",\"refreshToken\":\"r\"}")]
+    public void Unusable_cookie_value_is_not_a_harvest(string raw) => Assert.Null(RestedXpWebViewWindow.ParseCookie(raw));
+
+    [Theory]
+    [InlineData("a=1; rxp_cross_auth_token=%7B%7D; b=2", "%7B%7D")]
+    [InlineData("\"a=1; rxp_cross_auth_token=x\"", "x")]
+    [InlineData("a=1", null)]
+    [InlineData(null, null)]
+    public void Document_cookie_yields_the_auth_cookie(string? script, string? expected) =>
+        Assert.Equal(expected, RestedXpWebViewWindow.CookieFromDocumentCookie(script));
 
     private void Render(string scenario, Func<MainWindow, object?> show, Action<object?> verify) => session.Run(() =>
     {

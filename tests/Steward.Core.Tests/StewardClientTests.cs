@@ -351,4 +351,56 @@ public sealed class StewardClientTests
             () => client.SetSelectedGuildAsync("1", TestContext.Current.CancellationToken));
         Assert.Equal(HttpStatusCode.NotFound, exception.StatusCode);
     }
+
+    [Fact]
+    public async Task PostRestedXpSessionAsync_PostsTheHarvestedTokens()
+    {
+        var (client, handler) = ClientFor(HttpStatusCode.NoContent, string.Empty);
+
+        await client.PostRestedXpSessionAsync("access", "refresh", 1234, TestContext.Current.CancellationToken);
+
+        Assert.Equal("https://api.example.com/guild/api/restedxp/session", handler.RequestUrl);
+        Assert.Equal(HttpMethod.Post, handler.Request!.Method);
+        Assert.Equal("""{"token":"access","refreshToken":"refresh","expiresAt":1234}""", Encoding.UTF8.GetString(handler.RequestContent!));
+    }
+
+    [Fact]
+    public async Task PostRestedXpSessionAsync_BadRequest_Throws()
+    {
+        var (client, _) = ClientFor(HttpStatusCode.BadRequest, "{}");
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.PostRestedXpSessionAsync("access", "refresh", 1, TestContext.Current.CancellationToken));
+        Assert.Equal(HttpStatusCode.BadRequest, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task GetRestedXpTokenAsync_ReturnsTheCurrentAccessToken()
+    {
+        var (client, handler) = ClientFor(HttpStatusCode.OK, """{"accessToken":"access","expiresAt":99}""");
+
+        var token = await client.GetRestedXpTokenAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("https://api.example.com/guild/api/restedxp/token", handler.RequestUrl);
+        Assert.Equal(new RestedXpAccessToken("access", 99), token);
+    }
+
+    [Fact]
+    public async Task GetRestedXpTokenAsync_NotFound_ReturnsNull()
+    {
+        var (client, _) = ClientFor(HttpStatusCode.NotFound, "{}");
+
+        Assert.Null(await client.GetRestedXpTokenAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task DeleteRestedXpSessionAsync_DeletesTheSession()
+    {
+        var (client, handler) = ClientFor(HttpStatusCode.NoContent, string.Empty);
+
+        await client.DeleteRestedXpSessionAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("https://api.example.com/guild/api/restedxp/session", handler.RequestUrl);
+        Assert.Equal(HttpMethod.Delete, handler.Request!.Method);
+    }
 }

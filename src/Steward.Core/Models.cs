@@ -257,21 +257,16 @@ public sealed record DesktopToken(
 public sealed record SelectedGuildRequest(
     [property: JsonPropertyName("guild_id")] string GuildId);
 
-public sealed record RestedXpTokenResponse(
-    [property: JsonPropertyName("access_token")] string? AccessToken = null,
-    [property: JsonPropertyName("refresh_token")] string? RefreshToken = null,
-    [property: JsonPropertyName("expires_in")] int ExpiresIn = 0,
-    [property: JsonPropertyName("refresh_expires_in")] int RefreshExpiresIn = 0);
+public sealed record RestedXpHarvest(string Token, string RefreshToken, long ExpiresAt, string? Username);
 
-public sealed record RestedXpKeycloakError(
-    [property: JsonPropertyName("error")] string? Error = null,
-    [property: JsonPropertyName("error_description")] string? ErrorDescription = null);
+public sealed record RestedXpSessionRequest(
+    [property: JsonPropertyName("token")] string Token,
+    [property: JsonPropertyName("refreshToken")] string RefreshToken,
+    [property: JsonPropertyName("expiresAt")] long ExpiresAt);
 
-public sealed record RestedXpTokens(
-    string AccessToken,
-    string RefreshToken,
-    DateTimeOffset AccessExpiresAt,
-    DateTimeOffset? RefreshExpiresAt);
+public sealed record RestedXpAccessToken(
+    [property: JsonPropertyName("accessToken")] string AccessToken,
+    [property: JsonPropertyName("expiresAt")] long ExpiresAt);
 
 public sealed record RestedXpCookie(
     [property: JsonPropertyName("token")] string Token,
@@ -295,11 +290,7 @@ public sealed record RestedXpGuideResponse(
     [property: JsonPropertyName("encryptedGuides")] RestedXpGuide[] EncryptedGuides);
 
 public sealed record RestedXpSession(
-    [property: JsonPropertyName("username")] string Username,
-    [property: JsonPropertyName("access_token")] string AccessToken,
-    [property: JsonPropertyName("refresh_token")] string RefreshToken,
-    [property: JsonPropertyName("access_expires_at")] DateTimeOffset AccessExpiresAt,
-    [property: JsonPropertyName("refresh_expires_at")] DateTimeOffset? RefreshExpiresAt);
+    [property: JsonPropertyName("username")] string Username);
 
 public sealed record RestedXpCachedGuide(
     [property: JsonPropertyName("timestamp")] long Timestamp,
@@ -458,10 +449,10 @@ public sealed record ProviderAddonsState(
 [JsonSerializable(typeof(RestedXpCachedGuide))]
 [JsonSerializable(typeof(RestedXpCookie))]
 [JsonSerializable(typeof(RestedXpGuideResponse))]
-[JsonSerializable(typeof(RestedXpKeycloakError))]
+[JsonSerializable(typeof(RestedXpAccessToken))]
 [JsonSerializable(typeof(RestedXpProduct[]))]
 [JsonSerializable(typeof(RestedXpSession))]
-[JsonSerializable(typeof(RestedXpTokenResponse))]
+[JsonSerializable(typeof(RestedXpSessionRequest))]
 [JsonSerializable(typeof(RestedXpTimestamps))]
 [JsonSerializable(typeof(SelectedGuildRequest))]
 [JsonSerializable(typeof(SettingsSchema))]

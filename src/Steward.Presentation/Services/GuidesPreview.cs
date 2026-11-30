@@ -34,8 +34,7 @@ public static class GuidesPreview
         ?.FirstOrDefault(argument => argument.StartsWith(Argument, StringComparison.OrdinalIgnoreCase))
         ?.Split('=', 2)[1];
 
-    public static bool OpensDialog(string scenario) =>
-        scenario is not null && (scenario.StartsWith("signin", StringComparison.Ordinal) || scenario.StartsWith("mfa", StringComparison.Ordinal));
+    public static bool OpensDialog(string scenario) => scenario == "signin";
 
     public static void Apply(MainViewModel main, string scenario)
     {
@@ -81,29 +80,9 @@ public static class GuidesPreview
         {
             row.State = State(scenario);
         }
-
-        if (OpensDialog(scenario))
-        {
-            SeedDialog(main.RestedXp, scenario);
-        }
     }
 
     private static Uri Cached(string key) => new(Path.Combine(ManifestIcon.CacheFolder, key + ".png"));
-
-    private static void SeedDialog(RestedXpViewModel restedXp, string scenario)
-    {
-        restedXp.IsMfaRequired = scenario.StartsWith("mfa", StringComparison.Ordinal);
-        restedXp.UsernameInput = scenario == "signin" ? string.Empty : Email;
-        restedXp.PasswordInput = scenario is "signin-error" or "signin-busy" ? "hunter2hunt" : string.Empty;
-        restedXp.MfaCode = scenario is "mfa-error" or "mfa-busy" ? "418203" : string.Empty;
-        restedXp.ErrorMessage = scenario switch
-        {
-            "signin-error" => "Wrong username or password",
-            "mfa-error" => "That code was not accepted",
-            _ => null,
-        };
-        restedXp.IsBusy = scenario is "signin-busy" or "mfa-busy";
-    }
 
     private static GuideRowState State(string scenario) => scenario switch
     {

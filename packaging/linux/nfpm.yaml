@@ -57,6 +57,8 @@ overrides:
       - libxfixes3
       - libxi6
       - libxrandr2
+      # Avalonia.Controls.WebView (RestedXP sign-in) uses WebKitGTK; gtk3 and libsoup3 may also be needed, unverified
+      - libwebkit2gtk-4.1-0
     recommends:
       - libgtk-3-0t64 | libgtk-3-0
       - libgl1
@@ -80,6 +82,7 @@ overrides:
       - libXfixes
       - libXi
       - libXrandr
+      - webkit2gtk4.1
     recommends:
       - gtk3
       - mesa-libGL

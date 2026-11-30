@@ -321,7 +321,6 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
 {
     public const string AddonId = "restedxp";
 
-    private static readonly TimeSpan PreviewDelay = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DownloadingDelay = TimeSpan.FromMilliseconds(300);
 
     private readonly RestedXpService _service;
@@ -359,18 +358,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial bool IsSessionExpired { get; set; }
 
-    [ObservableProperty]
-    public partial string UsernameInput { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial string PasswordInput { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial string MfaCode { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MfaVisibility), nameof(CredentialsVisibility))]
-    public partial bool IsMfaRequired { get; set; }
+    public Func<Task<RestedXpHarvest?>>? ShowWebSignIn { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ErrorVisibility))]
@@ -397,10 +385,6 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             card.RefreshRelativeTimes();
         }
     }
-
-    public bool MfaVisibility => IsMfaRequired;
-
-    public bool CredentialsVisibility => !IsMfaRequired;
 
     public bool ErrorVisibility => !string.IsNullOrEmpty(ErrorMessage);
 
@@ -504,14 +488,14 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
 
     public async Task RefreshSessionAsync()
     {
-        if (IsPreview || !_hasGuidesFeature())
+        if (IsPreview || !_service.IsSignedIn || !_hasGuidesFeature())
         {
             return;
         }
 
         try
         {
-            await _service.EnsureFreshSessionAsync(forCall: false, CancellationToken.None).ConfigureAwait(true);
+            await _service.AcquireAccessTokenAsync(CancellationToken.None).ConfigureAwait(true);
         }
         catch (RestedXpSessionExpiredException)
         {
@@ -533,7 +517,6 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         SetCatalogueFailed(false);
         try
         {
-            await _service.EnsureFreshSessionAsync(forCall: true, CancellationToken.None).ConfigureAwait(true);
             await _service.LoadCatalogueAsync(CancellationToken.None).ConfigureAwait(true);
             LastCheckedAt = DateTimeOffset.Now;
         }
@@ -597,9 +580,8 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task SignInAsync()
     {
-        if (string.IsNullOrWhiteSpace(UsernameInput) || string.IsNullOrEmpty(PasswordInput))
+        if (ShowWebSignIn is not { } showWebSignIn)
         {
-            ErrorMessage = "Enter your RestedXP username and password.";
             return;
         }
 
@@ -607,53 +589,16 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
-            if (IsPreview)
+            if (await showWebSignIn().ConfigureAwait(true) is not { } harvest || IsPreview)
             {
-                await Task.Delay(PreviewDelay).ConfigureAwait(true);
-                IsMfaRequired = true;
                 return;
             }
 
-            IsMfaRequired = await _service.SignInAsync(UsernameInput, PasswordInput, CancellationToken.None).ConfigureAwait(true);
-            if (!IsMfaRequired)
-            {
-                await AfterSignInAsync().ConfigureAwait(true);
-            }
-        }
-        catch (Exception ex) when (IsRecoverable(ex))
-        {
-            ErrorMessage = ex.Message;
-        }
-        finally
-        {
-            PasswordInput = string.Empty;
-            IsBusy = false;
-        }
-    }
-
-    [RelayCommand]
-    private async Task VerifyMfaAsync()
-    {
-        ErrorMessage = null;
-        IsBusy = true;
-        try
-        {
-            if (IsPreview)
-            {
-                await Task.Delay(PreviewDelay).ConfigureAwait(true);
-                ErrorMessage = "That code was not accepted";
-                return;
-            }
-
-            await _service.VerifyMfaAsync(UsernameInput, MfaCode, CancellationToken.None).ConfigureAwait(true);
-            MfaCode = string.Empty;
-            IsMfaRequired = false;
+            await _service
+                .CompleteSignInAsync(harvest.Token, harvest.RefreshToken, harvest.ExpiresAt, harvest.Username, CancellationToken.None)
+                .ConfigureAwait(true);
             await AfterSignInAsync().ConfigureAwait(true);
         }
-        catch (RestedXpSignInException)
-        {
-            ErrorMessage = "That code was not accepted";
-        }
         catch (Exception ex) when (IsRecoverable(ex))
         {
             ErrorMessage = ex.Message;
@@ -661,19 +606,6 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         finally
         {
             IsBusy = false;
-        }
-    }
-
-    [RelayCommand]
-    private void Back()
-    {
-        IsMfaRequired = false;
-        MfaCode = string.Empty;
-        PasswordInput = string.Empty;
-        ErrorMessage = null;
-        if (!IsPreview)
-        {
-            _service.ForgetPendingPassword();
         }
     }
 
@@ -685,7 +617,6 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         SignedInAs = null;
         BattleTag = null;
         LastCheckedAt = null;
-        IsMfaRequired = false;
         IsSessionExpired = false;
         ErrorMessage = null;
         foreach (var card in Guides)
@@ -700,7 +631,6 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         IsSignedIn = _service.IsSignedIn;
         IsSessionExpired = false;
         SignedInAs = _service.Username;
-        UsernameInput = string.Empty;
         foreach (var card in Guides)
         {
             card.IsSessionActive = true;
@@ -828,7 +758,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     }
 
     private static bool IsRecoverable(Exception exception) =>
-        exception is HttpRequestException or JsonException or NotSupportedException or OperationCanceledException or RestedXpSignInException;
+        exception is HttpRequestException or JsonException or NotSupportedException or OperationCanceledException or SessionExpiredException;
 
     private static GuideRowState Map(GuideSyncResult result) => result switch
     {

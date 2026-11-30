@@ -10,7 +10,7 @@ Fourteen frames at 1100x720 plus a notes frame, in the order below. Foundations,
 
 A third `NavigationView` menu item, `Guides`, after `Addons` and `Sync`, with `Settings` staying on the footer. The item is present only while the RXPGuides addon is installed in at least one WoW install and a RestedXP session exists; otherwise it is collapsed, and leaving either condition while on the page returns the user to Addons. The title bar account chip is the steward-server identity and does not change; the RestedXP identity is a separate account and lives on the line under the page title, so the two are never confused.
 
-The sign-in entry point is on the Addons page, not here: the RestedXP Guides addon row shows a `Sign in to RestedXP` button in its action area while the addon is installed and there is no session. It opens the sign-in dialog, and a successful sign-in reveals the Guides item and navigates to it once. With that gate, the page's own signed-out state (frame 01) is unreachable and is dropped; the header only carries the signed-in treatment.
+The sign-in entry point is on the Addons page, not here: the RestedXP Guides addon row shows a `Sign in to RestedXP` button in its action area while the addon is installed and there is no session. It opens the sign-in window, and a successful sign-in reveals the Guides item and navigates to it once. With that gate, the page's own signed-out state (frame 01) is unreachable and is dropped; the header only carries the signed-in treatment.
 
 ## Layout
 
@@ -52,15 +52,9 @@ The retry wording matches the account page's own guard, which reads "Try again i
 
 One state is missing from the frames. The import string ends in a minimum addon version and the addon refuses a string below its own, so a Steward-driven RXPGuides update can invalidate a string written earlier. That reads as a caution row, "Needs a newer guide, fetching", not as a failure: Caution tint on the selected row, pill `Needs a newer guide`, dim line "Fetching a build for RXPGuides {installed version}", indeterminate bar under the row as in frame 03. Frame-equivalent: frame 04 with the running dot off and that copy.
 
-## Sign-in dialog
+## Sign-in window
 
-A `ContentDialog` titled `Sign in to RestedXP`, no other branding. Step two appears only when the account backend answers `mfaRequired`.
-
-**Step one.** One line, "Your password is used once and never stored.", then `Username or email` and `Password`, primary `Sign in`, secondary `Cancel`.
-
-**Step two.** The credentials collapse to one dim line showing the email. An `Authenticator code` box, centred in the dialog with its label, six digits in two blocks of three, mono. Primary `Verify`, secondary `Back`.
-
-Failures are inline and critical, under the fields: "Wrong username or password" and "That code was not accepted". Busy disables the fields and puts a ring in the primary button, which keeps its label; the secondary button stays live so the dialog is never a trap.
+A window titled `Sign in to RestedXP` hosting an embedded webview on the RestedXP login page. The page asks for the credentials, the Cloudflare check and the authenticator code. Steward shows no credential fields of its own. The flow is in [restedxp-client.md](restedxp-client.md).
 
 ## Control mapping
 
@@ -79,5 +73,5 @@ Failures are inline and critical, under the fields: "Wrong username or password"
 
 - A guide picker or preview. The page keeps guides current; choosing which to follow is the addon's job in game.
 - A progress percentage on the download. The string is one file and the page shows an indeterminate bar rather than a fake figure.
-- Any storage of the RestedXP password. The dialog exchanges it once and discards it.
+- Any handling of the RestedXP password. It is entered only in the RestedXP web page.
 - A manual import-string box. The generated addon (route 3 in [restedxp-guides.md](restedxp-guides.md)) is the only path this page uses.
