@@ -131,7 +131,9 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
     private readonly AppStateStore _stateStore;
     private readonly Func<CancellationToken, Task<bool>> _ensureAuthorized;
     private readonly Action<string> _changeChannelRequested;
-    private readonly Func<string, string, Task<bool>> _confirmUninstall;
+    private readonly Func<string, string, string?, Task<bool>> _confirmUninstall;
+    private readonly Func<IReadOnlyList<AddonRowViewModel>, IReadOnlyList<AddonRowViewModel>> _dependants;
+    private readonly Action<IReadOnlyList<AddonRowViewModel>> _uninstalled;
     private readonly Func<string, string?> _outOfDateTip;
     private readonly Func<string, WowInstall, Task> _afterStewardInstalled;
     private readonly Action? _unmanage;
@@ -156,7 +158,9 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         AppStateStore stateStore,
         Func<CancellationToken, Task<bool>> ensureAuthorized,
         Action<string> changeChannelRequested,
-        Func<string, string, Task<bool>> confirmUninstall,
+        Func<string, string, string?, Task<bool>> confirmUninstall,
+        Func<IReadOnlyList<AddonRowViewModel>, IReadOnlyList<AddonRowViewModel>> dependants,
+        Action<IReadOnlyList<AddonRowViewModel>> uninstalled,
         Func<string, string?> outOfDateTip,
         Func<string, WowInstall, Task> afterStewardInstalled,
         Action? unmanage,
@@ -181,6 +185,8 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         _ensureAuthorized = ensureAuthorized;
         _changeChannelRequested = changeChannelRequested;
         _confirmUninstall = confirmUninstall;
+        _dependants = dependants;
+        _uninstalled = uninstalled;
         _outOfDateTip = outOfDateTip;
         _afterStewardInstalled = afterStewardInstalled;
         Icon = ManifestIcon.For(platform, addon);
@@ -575,7 +581,7 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
 
     public bool UninstallErrorVisibility => UninstallError is not null && State != AddonRowState.Failed;
 
-    public bool UninstallVisibility => IsInstalled && !IsGroupBusy && (CanIgnoreOrHide || (IsSubAddon && RequiredBy is null));
+    public bool UninstallVisibility => IsInstalled && !IsGroupBusy && (!_addon.AutoInstall || IsSubAddon);
 
     public ManagedAddon Addon => _addon;
 
@@ -882,24 +888,33 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         try
         {
             var members = _children.Where(child => child.IsInstalled).Prepend(this).ToList();
-            var folders = members.SelectMany(member => member.OwnFolders()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(folder => !string.Equals(folder, FolderName, StringComparison.OrdinalIgnoreCase)).ToList();
+            var dependants = _dependants(members);
+            if (dependants.Any(dependant => dependant.IsGroupBusy))
+            {
+                return;
+            }
+
+            var removed = members.Concat(dependants).ToList();
+            var folders = removed.SelectMany(member => member.OwnFolders()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(folder => !string.Equals(folder, FolderName, StringComparison.OrdinalIgnoreCase)).ToList();
             var described = folders.Count == 1 ? folders[0] : $"{folders[0]} and {folders.Count - 1} more folder{(folders.Count == 2 ? "" : "s")}";
-            if (!await _confirmUninstall(DisplayName, described).ConfigureAwait(true) || IsGroupBusy)
+            var warning = dependants.Count == 0 ? null : $"This also uninstalls {Names(dependants)}, which need{(dependants.Count == 1 ? "s" : "")} {DisplayName}.";
+            if (!await _confirmUninstall(DisplayName, described, warning).ConfigureAwait(true) || removed.Any(member => member.IsGroupBusy))
             {
                 return;
             }
 
             AddonUpdater.Uninstall(_install.AddOnsPath, folders);
             var state = _stateStore.Load();
-            foreach (var member in members)
+            foreach (var member in removed)
             {
                 state.Installs.Remove(member.Key);
                 state.IgnoredAddons.RemoveAll(key => string.Equals(key, member.Key, StringComparison.OrdinalIgnoreCase));
             }
 
-            if (IsSubAddon)
+            var offered = dependants.Where(dependant => dependant.IsSubAddon).Prepend(this).Where(row => row.IsSubAddon).ToList();
+            foreach (var row in offered)
             {
-                AddonGroups.Offer(state, Key);
+                AddonGroups.Offer(state, row.Key);
             }
 
             foreach (var child in _children)
@@ -908,25 +923,36 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
             }
 
             _stateStore.Save(state);
-            IsOffered = IsSubAddon;
             foreach (var child in _children)
             {
                 child.IsOffered = false;
             }
 
-            foreach (var member in members)
+            foreach (var row in offered)
+            {
+                row.IsOffered = true;
+            }
+
+            foreach (var member in removed)
             {
                 member.IsIgnored = false;
                 member.HasFailed = false;
                 member.UninstallError = null;
                 member.RefreshInstalledVersion();
             }
+
+            _uninstalled(removed);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             UninstallError = $"Uninstall failed: {ex.Message}";
         }
     }
+
+    internal static string Names(IReadOnlyList<AddonRowViewModel> rows) =>
+        rows.Count == 1 ? rows[0].DisplayName : $"{string.Join(", ", rows.Take(rows.Count - 1).Select(row => row.DisplayName))} and {rows[^1].DisplayName}";
+
+    internal Task ReinstallRemovedAsync() => IsInstalled ? Task.CompletedTask : InstallSelfAsync();
 
     [RelayCommand]
     private void OpenFolder()

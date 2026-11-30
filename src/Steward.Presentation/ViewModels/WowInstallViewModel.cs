@@ -585,6 +585,17 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
 
     public Action<AddonRowViewModel>? OpenAddonSettings { get; set; }
 
+    public Func<string, string, string, string, Task<bool>>? ConfirmCascadeUninstall { get; set; }
+
+    public Action<WowInstallViewModel, IReadOnlyList<AddonRowViewModel>>? AddonsUninstalled { get; set; }
+
+    private Task<bool> ConfirmAddonUninstallAsync(string name, string folders, string? warning) =>
+        warning is not null && ConfirmCascadeUninstall is { } cascade ? cascade(name, folders, Label, warning) : ConfirmUninstallAsync(name, folders);
+
+    internal IReadOnlyList<AddonRowViewModel> DependantsOf(IReadOnlyList<AddonRowViewModel> removed) =>
+        AddonRequirements.Dependants(
+            AddonRows.Where(row => row.IsInstalled), removed, row => row.Addon, row => row.Requirements, row => row.Children.Where(child => child.IsInstalled));
+
     private AddonRowViewModel CreateRow(ManagedAddon addon)
     {
         return new AddonRowViewModel(
@@ -594,7 +605,9 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             _stateStore,
             ct => _ensureAuthorized(addon, ct),
             _changeChannelRequested,
-            ConfirmUninstallAsync,
+            ConfirmAddonUninstallAsync,
+            DependantsOf,
+            removed => AddonsUninstalled?.Invoke(this, removed),
             OutOfDateTipForToc,
             _afterStewardInstalled,
             CurseForgeAddons.IsRecorded(addon) || TukUiAddons.IsRecorded(addon) ? () => _unmanageProviderAddon(this, addon.Id) : null,

@@ -105,6 +105,28 @@ public static class AddonRequirements
         requirements?.Any(requirement => Matches(addon, requirement.Id)
             || string.Equals(requirement.FolderName, addon?.FolderName, StringComparison.OrdinalIgnoreCase)) == true;
 
+    public static IReadOnlyList<T> Dependants<T>(
+        IEnumerable<T> installed, IEnumerable<T> removed, Func<T, ManagedAddon> addon, Func<T, IEnumerable<AddonRequirement>> requires, Func<T, IEnumerable<T>> group)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(installed);
+        ArgumentNullException.ThrowIfNull(removed);
+        ArgumentNullException.ThrowIfNull(addon);
+        ArgumentNullException.ThrowIfNull(requires);
+        ArgumentNullException.ThrowIfNull(group);
+        var candidates = installed.ToList();
+        var gone = removed.ToHashSet();
+        var found = new List<T>();
+        for (var grew = true; grew;)
+        {
+            var next = candidates.Where(candidate => !gone.Contains(candidate) && gone.Any(removedAddon => Requires(requires(candidate), addon(removedAddon)))).ToList();
+            found.AddRange(next.SelectMany(dependant => group(dependant).Prepend(dependant)).Where(gone.Add));
+            grew = next.Count > 0;
+        }
+
+        return found;
+    }
+
     public static IReadOnlyList<AddonRequirement> Of(ManagedAddon addon, AddonRelease? release, InstalledAddonRecord? installed) =>
         [.. Of(addon, release).Concat(installed?.Requires ?? []).DistinctBy(requirement => requirement.Id, StringComparer.OrdinalIgnoreCase)];
 

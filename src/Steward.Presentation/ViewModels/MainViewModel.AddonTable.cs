@@ -425,6 +425,34 @@ public sealed partial class MainViewModel
                 : $"This deletes {folders} from {installLabel}'s AddOns folder.",
             "Uninstall").ConfigureAwait(true);
 
+    private const string UninstallUndoBannerId = "uninstall-undo";
+
+    internal async Task<bool> ConfirmCascadeUninstallAsync(string name, string folders, string installLabel, string warning) =>
+        ShowConfirmDialog is { } show
+        && await show($"Uninstall {name}?", $"This deletes {folders} from {installLabel}'s AddOns folder.\n\n{warning}", "Uninstall").ConfigureAwait(true);
+
+    private void ShowUninstallUndo(WowInstallViewModel install, IReadOnlyList<AddonRowViewModel> removed)
+    {
+        _localBanners.RemoveAll(banner => banner.Id == UninstallUndoBannerId);
+        ShowLocalInfoBanner(
+            $"Uninstalled {AddonRowViewModel.Names(removed)} from {install.Label}.",
+            UninstallUndoBannerId,
+            "Undo",
+            () => _ = UndoUninstallAsync(removed));
+    }
+
+    private async Task UndoUninstallAsync(IReadOnlyList<AddonRowViewModel> removed)
+    {
+        _localBanners.RemoveAll(banner => banner.Id == UninstallUndoBannerId);
+        RefreshBanners();
+        foreach (var row in removed)
+        {
+            await row.ReinstallRemovedAsync().ConfigureAwait(true);
+        }
+
+        RecomputeSummary();
+    }
+
     private IReadOnlyList<WowInstall> DiscoverInstalls(AppState state) =>
     [
         .. DiscoverWowInstalls(_supportedProducts, state.InstallProducts),

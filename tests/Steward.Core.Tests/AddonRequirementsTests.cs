@@ -9,6 +9,33 @@ public sealed class AddonRequirementsTests
 
     private static ManagedAddon Addon(string id) => new(id, id, $"https://example.test/{id}/", Name: id.ToUpperInvariant());
 
+    private sealed record Node(ManagedAddon Addon, string[] Requires, Node[] Children);
+
+    private static Node At(string id, string[] requires, params Node[] children) => new(Addon(id), requires, children);
+
+    private static List<string> DependantIds(IEnumerable<Node> installed, params Node[] removed) =>
+    [
+        .. AddonRequirements.Dependants(installed, removed, node => node.Addon, node => node.Requires.Select(id => new AddonRequirement(id)), node => node.Children)
+            .Select(node => node.Addon.Id),
+    ];
+
+    [Fact]
+    public void Dependants_walk_the_requires_graph_transitively_and_take_each_dependant_with_its_children()
+    {
+        var navigation = At("navigation", ["hoobiscripts"]);
+        var writs = At("writs", ["hoobiscripts", "navigation"]);
+        var gathering = At("gathering", ["navigation"]);
+        var tracker = At("tracker", ["gathering"]);
+        var routesChild = At("routes-child", []);
+        var routes = At("routes", ["tracker"], routesChild);
+        var bugsack = At("bugsack", []);
+        Node[] installed = [navigation, writs, gathering, tracker, routes, routesChild, bugsack];
+
+        Assert.Equal(["writs", "gathering", "tracker", "routes", "routes-child"], DependantIds(installed, navigation));
+        Assert.Empty(DependantIds(installed, bugsack));
+        Assert.Empty(DependantIds(installed, writs));
+    }
+
     private sealed class World
     {
         public Dictionary<string, AddonRelease?> Releases { get; } = new(StringComparer.OrdinalIgnoreCase);

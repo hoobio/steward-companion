@@ -3025,6 +3025,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IsAddedByUser = isAddedByUser,
         };
         viewModel.OpenAddonSettings = row => _ = AddonSettings.OpenAsync(row);
+        viewModel.ConfirmCascadeUninstall = ConfirmCascadeUninstallAsync;
+        viewModel.AddonsUninstalled = ShowUninstallUndo;
         viewModel.SetIsAdmin(IsAdminFor);
         viewModel.RowsChanged += OnInstallRowsChanged;
         Installs.Insert(
