@@ -21,7 +21,7 @@ namespace Steward.Desktop.Tests;
 public sealed class DialogModalityTests(AvaloniaSession session)
 {
     [Fact]
-    public void Folders_dialog_closes_from_its_close_button_after_handing_over_to_a_changelog_and_blocks_the_window_behind() => session.Run(() =>
+    public void Folders_dialog_closes_from_the_overlay_after_handing_over_to_a_changelog_and_blocks_the_window_behind() => session.Run(() =>
     {
         using var host = session.NewHost();
         var addOns = session.NewFolder();
@@ -47,7 +47,6 @@ public sealed class DialogModalityTests(AvaloniaSession session)
         AvaloniaSession.WaitFor(() => dialog.IsLoaded);
         ClickAt(window, new Point(20, 20));
         var blocked = behindClicks();
-        Click(window, CloseButton(dialog));
         AvaloniaSession.WaitFor(() => reshown.IsCompleted);
         window.Close();
 
@@ -74,6 +73,32 @@ public sealed class DialogModalityTests(AvaloniaSession session)
         AvaloniaSession.WaitFor(() => shown.IsCompleted);
 
         Assert.True(covered);
+    });
+
+    [Fact]
+    public void An_overlay_click_leaves_a_dialog_open_while_its_primary_action_runs() => session.Run(() =>
+    {
+        var (window, _) = WindowWithButtonBehind();
+        var release = new TaskCompletionSource();
+        var dialog = new FAContentDialog { Title = "Title", Content = "Body", PrimaryButtonText = "Go", CloseButtonText = "Cancel", DefaultButton = FAContentDialogButton.Primary };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            await release.Task;
+            deferral.Complete();
+        };
+
+        var shown = AppDialogs.ShowAsync(dialog, window);
+        AvaloniaSession.WaitFor(() => dialog.IsLoaded);
+        Click(window, dialog.GetVisualDescendants().OfType<Button>().First(button => button.Name == "PrimaryButton"));
+        ClickAt(window, new Point(20, 20));
+        var openWhileBusy = !shown.IsCompleted;
+        release.SetResult();
+        AvaloniaSession.WaitFor(() => shown.IsCompleted);
+        window.Close();
+
+        Assert.True(openWhileBusy);
+        Assert.Equal(FAContentDialogResult.Primary, shown.Result);
     });
 
     private static (Window Window, Func<int> Clicks) WindowWithButtonBehind()

@@ -131,8 +131,27 @@ internal sealed class DialogIntent
 
     private void OnInputDone(object? sender, KeyEventArgs e) => _activating = false;
 
+    // A popup's events route through its owner control, so a press in a ComboBox list reaches the dialog from outside its visual tree.
+    private bool IsOverlay(object? source) =>
+        source is Visual visual && _dialog.IsVisualAncestorOf(visual) && visual.GetSelfAndVisualAncestors().OfType<Border>().All(border => border.Name != "BackgroundElement");
+
+    private bool IsBusy =>
+        _chosen is not null || !_dialog.IsEffectivelyEnabled
+        || _dialog.GetVisualDescendants().OfType<Button>().FirstOrDefault(button => button.Name == "CloseButton") is not { IsEffectivelyVisible: true, IsEffectivelyEnabled: true };
+
     private void OnPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
     {
+        if (IsOpen && IsOverlay(e.Source) && e.GetCurrentPoint(_dialog).Properties.IsLeftButtonPressed)
+        {
+            e.Handled = true;
+            if (!IsBusy)
+            {
+                _dialog.Hide();
+            }
+
+            return;
+        }
+
         if (GatedButton(e.Source) is not { } button)
         {
             return;

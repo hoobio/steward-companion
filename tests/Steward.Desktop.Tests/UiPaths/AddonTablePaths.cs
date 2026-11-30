@@ -311,6 +311,21 @@ public sealed class AddonTablePaths(AvaloniaSession session)
             world.WaitForNoDialog();
         });
 
+        world.Step("X10", "a click on the dimmed overlay closes the sub-addons dialog", () =>
+        {
+            Click(More(world, "Steward"));
+            Click(world.Find<MenuItem>(item => item.Header as string == "Sub-addons"));
+            world.WaitForDialog<SubAddonsDialog>();
+            Click(More(world, "Steward: Guides"));
+            Click(world.Find<MenuItem>(item => item.Header as string == "Uninstall"));
+            Assert.IsNotType<SubAddonsDialog>(world.WaitForDialog());
+            ClickAt(world.Window, new Point(8, world.Window.Bounds.Height - 8));
+            world.WaitForDialog<SubAddonsDialog>();
+            Assert.NotNull(Row(world, "Steward: Guides"));
+            ClickAt(world.Window, new Point(8, world.Window.Bounds.Height - 8));
+            world.WaitForNoDialog();
+        });
+
         world.Step("X4", "tooltip-then-click three times in the table", () =>
         {
             for (var i = 0; i < 3; i++)
