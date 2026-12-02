@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.1](https://github.com/hoobio/steward-companion/compare/v0.36.0...v0.36.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* ✨ Hidden RestedXP re-login waits at a step that needs the user and asks them to finish it, for up to 10 minutes ([3ecdbab](https://github.com/hoobio/steward-companion/commit/3ecdbab6805d42ec91e49cf94bd3cbaba341f82d))
+* ✨ RestedXP sign-in can remember the username, password and authenticator secret and signs in again when the session ends ([1ee92bf](https://github.com/hoobio/steward-companion/commit/1ee92bfe4fdd4e4771cdeae11ee09a5f498d1038))
+* 🐛 RestedXP access token from steward-server is cached until it expires, reading expiresAt as Unix seconds ([eec3f00](https://github.com/hoobio/steward-companion/commit/eec3f00e9a852eaf01f9356b4779f387a6577da5))
+* 💄 Guides page asks to turn on remember-me, since RestedXP signs out 10 hours after each sign-in ([55b2f37](https://github.com/hoobio/steward-companion/commit/55b2f37e4baa2ca28de2cfcc124101fafe6182fc))
+
 ## [0.36.0](https://github.com/hoobio/steward-companion/compare/v0.35.1...v0.36.0) (2026-11-30)
 
 
