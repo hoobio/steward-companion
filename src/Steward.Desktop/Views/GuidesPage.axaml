@@ -159,11 +159,19 @@
                 IsClosable="False"
                 CornerRadius="8"
                 IsOpen="{Binding RestedXp.IsSessionExpired}"
-                Message="Your RestedXP session expired. Sign in again to keep your guides current.">
+                Message="{Binding RestedXp.SessionExpiredMessage}">
                 <ui:FAInfoBar.ActionButton>
                     <Button Content="Sign in to RestedXP" Click="OnSignInClick" />
                 </ui:FAInfoBar.ActionButton>
             </ui:FAInfoBar>
+
+            <ui:FAInfoBar
+                x:Name="RememberHintBar"
+                Severity="Informational"
+                IsClosable="False"
+                CornerRadius="8"
+                IsOpen="{Binding RestedXp.RememberHintVisibility}"
+                Message="{x:Static vm:RestedXpViewModel.RememberHint}" />
 
             <StackPanel Spacing="6" IsVisible="{Binding SelectedGuideVisibility}">
                 <TextBlock

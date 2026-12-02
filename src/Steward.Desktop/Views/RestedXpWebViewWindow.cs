@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 
+using Steward.App.ViewModels;
 using Steward.Core;
 
 namespace Steward.Desktop.Views;
@@ -20,7 +21,7 @@ public sealed class RestedXpWebViewWindow : Window
     private readonly NativeWebView _webView = new();
     private readonly CheckBox _remember = new()
     {
-        Content = "Remember my RestedXP username and password on this device",
+        Content = RestedXpViewModel.RememberLabel,
         Margin = new Thickness(16, 10),
         VerticalAlignment = VerticalAlignment.Center,
     };

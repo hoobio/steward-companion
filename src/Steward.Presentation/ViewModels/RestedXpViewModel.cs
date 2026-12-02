@@ -343,11 +343,33 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         BattleTag = service.BattleTag;
         HasSignedInBefore = service.HasSignedInBefore;
         IsSessionExpired = HasSignedInBefore && !IsSignedIn;
+        HasSavedCredentials = service.SavedCredentials is not null;
+    }
+
+    public const string RememberLabel = "Remember my RestedXP username and password on this device";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RememberHintVisibility), nameof(SessionExpiredMessage))]
+    public partial bool HasSavedCredentials { get; set; }
+
+    public bool RememberHintVisibility => (IsSignedIn || HasSignedInBefore) && !HasSavedCredentials && !IsSessionExpired;
+
+    public static string RememberHint => $"RestedXP now signs you out 10 hours after each sign-in. Turn on \"{RememberLabel}\" so Steward can sign you in again by itself.";
+
+    public string SessionExpiredMessage => HasSavedCredentials
+        ? "Your RestedXP session expired. Sign in again to keep your guides current."
+        : $"Your RestedXP session expired. Sign in again, and turn on \"{RememberLabel}\" so Steward can sign you in again by itself.";
+
+    private void RememberCredentials(RestedXpCredentials? credentials)
+    {
+        _service.RememberCredentials(credentials);
+        HasSavedCredentials = _service.SavedCredentials is not null;
     }
 
     public ObservableCollection<RestedXpInstallViewModel> Guides { get; } = [];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RememberHintVisibility))]
     public partial bool IsSignedIn { get; set; }
 
     [ObservableProperty]
@@ -362,9 +384,11 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     public partial DateTimeOffset? LastCheckedAt { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RememberHintVisibility))]
     public partial bool IsSessionExpired { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RememberHintVisibility))]
     public partial bool HasSignedInBefore { get; set; }
 
     public Func<RestedXpCredentials?, bool, Task<RestedXpSignInResult>>? ShowWebSignIn { get; set; }
@@ -622,7 +646,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
 
             if (!result.Remember)
             {
-                _service.RememberCredentials(null);
+                RememberCredentials(null);
             }
 
             if (result is not { Outcome: RestedXpSignInOutcome.SignedIn, Harvest: { } harvest })
@@ -633,7 +657,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             await CompleteSignInAsync(harvest).ConfigureAwait(true);
             if (result is { Remember: true, Typed: { } typed })
             {
-                _service.RememberCredentials(typed with { Failed = false });
+                RememberCredentials(typed with { Failed = false });
             }
         }
         catch (Exception ex) when (IsRecoverable(ex))
@@ -663,7 +687,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             var result = await showWebSignIn(saved, true).ConfigureAwait(true);
             if (result.Outcome is RestedXpSignInOutcome.Rejected)
             {
-                _service.RememberCredentials(saved with { Failed = true });
+                RememberCredentials(saved with { Failed = true });
             }
             else if (result is { Outcome: RestedXpSignInOutcome.SignedIn, Harvest: { } harvest })
             {
@@ -690,6 +714,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     {
         _service.SignOut();
         HasSignedInBefore = false;
+        HasSavedCredentials = false;
         IsSignedIn = false;
         SignedInAs = null;
         BattleTag = null;

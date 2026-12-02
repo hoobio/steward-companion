@@ -20,7 +20,7 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     public async Task Access_token_from_the_server_is_reused_until_it_expires()
     {
         var api = new RestedXpApi();
-        using var host = session.NewHost(() => api);
+        using var host = session.Run(() => session.NewHost(() => api));
         var service = host.Services.GetRequiredService<RestedXpService>();
         await service.CompleteSignInAsync("old", "refresh", 0, "hoobi", TestContext.Current.CancellationToken);
 
@@ -33,7 +33,7 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     [Fact]
     public async Task Manual_sign_in_with_remember_saves_the_typed_credentials_and_clearing_the_box_deletes_them()
     {
-        using var host = session.NewHost(() => new RestedXpApi());
+        using var host = session.Run(() => session.NewHost(() => new RestedXpApi()));
         var (service, model) = Build(host);
         RestedXpCredentials? offered = null;
         model.ShowWebSignIn = (saved, _) =>
@@ -61,7 +61,7 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     public async Task Lost_session_signs_in_again_silently_with_the_saved_credentials()
     {
         var api = new RestedXpApi();
-        using var host = session.NewHost(() => api);
+        using var host = session.Run(() => session.NewHost(() => api));
         var model = await LostSession(host, api);
         var calls = new List<(RestedXpCredentials? Saved, bool Silent)>();
         model.ShowWebSignIn = (saved, silent) =>
@@ -82,7 +82,7 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     public async Task Rejected_password_is_marked_failed_and_not_tried_again()
     {
         var api = new RestedXpApi();
-        using var host = session.NewHost(() => api);
+        using var host = session.Run(() => session.NewHost(() => api));
         var model = await LostSession(host, api);
         var calls = 0;
         model.ShowWebSignIn = (_, _) =>
@@ -92,10 +92,8 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
         };
 
         await model.RefreshSessionAsync();
-        var again = new RestedXpViewModel(host.Services.GetRequiredService<RestedXpService>(), () => true, host.Services.GetRequiredService<IUiPlatform>())
-        {
-            ShowWebSignIn = model.ShowWebSignIn,
-        };
+        var again = Build(host).Model;
+        again.ShowWebSignIn = model.ShowWebSignIn;
         await again.RefreshSessionAsync();
 
         Assert.Equal(1, calls);
@@ -107,7 +105,7 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     public async Task Code_step_stops_the_silent_sign_in_and_keeps_the_expired_state()
     {
         var api = new RestedXpApi();
-        using var host = session.NewHost(() => api);
+        using var host = session.Run(() => session.NewHost(() => api));
         var model = await LostSession(host, api);
         model.ShowWebSignIn = (_, _) => Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.NeedsUser));
 
@@ -133,13 +131,13 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     [Fact]
     public async Task Session_near_its_ten_hour_limit_is_renewed_silently()
     {
-        using var host = session.NewHost(() => new RestedXpApi());
+        using var host = session.Run(() => session.NewHost(() => new RestedXpApi()));
         var (service, model) = Build(host);
         await service.CompleteSignInAsync("old", "refresh", 0, "hoobi", TestContext.Current.CancellationToken);
         service.RememberCredentials(Saved);
         var store = host.Services.GetRequiredService<AppStateStore>();
         store.Save(store.Load() with { RestedXpSignedInAt = DateTimeOffset.UtcNow.AddHours(-10) });
-        model = new RestedXpViewModel(service, () => true, host.Services.GetRequiredService<IUiPlatform>());
+        model = Build(host).Model;
         var calls = new List<bool>();
         model.ShowWebSignIn = (saved, silent) =>
         {
@@ -154,9 +152,33 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     }
 
     [Fact]
+    public async Task Remember_hint_shows_until_credentials_are_saved_and_gives_way_to_the_expired_banner()
+    {
+        var api = new RestedXpApi();
+        using var host = session.Run(() => session.NewHost(() => api));
+        var (_, model) = Build(host);
+        model.ShowWebSignIn = (_, _) => Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.SignedIn, Harvest, Saved, Remember: false));
+        await model.SignInCommand.ExecuteAsync(null);
+        Assert.True(model.RememberHintVisibility);
+        Assert.Contains($"\"{RestedXpViewModel.RememberLabel}\"", RestedXpViewModel.RememberHint, StringComparison.Ordinal);
+
+        model.ShowWebSignIn = (_, _) => Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.SignedIn, Harvest, Saved, Remember: true));
+        await model.SignInCommand.ExecuteAsync(null);
+        Assert.False(model.RememberHintVisibility);
+
+        var lost = await LostSession(host, api);
+        Assert.False(lost.RememberHintVisibility);
+        Assert.DoesNotContain("turn on", lost.SessionExpiredMessage, StringComparison.Ordinal);
+        lost.ShowWebSignIn = (_, _) => Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.Cancelled, Remember: false));
+        await lost.SignInCommand.ExecuteAsync(null);
+        Assert.False(lost.RememberHintVisibility);
+        Assert.Contains(RestedXpViewModel.RememberLabel, lost.SessionExpiredMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Sign_out_deletes_the_credentials_and_the_signed_in_before_flag()
     {
-        using var host = session.NewHost(() => new RestedXpApi());
+        using var host = session.Run(() => session.NewHost(() => new RestedXpApi()));
         var (service, model) = Build(host);
         model.ShowWebSignIn = (_, _) => Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.SignedIn, Harvest, Saved, Remember: true));
         await model.SignInCommand.ExecuteAsync(null);
@@ -190,13 +212,13 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
         Assert.Contains(".set.call(input, \"012345\");", RestedXpWebViewWindow.CodeScript("012345"), StringComparison.Ordinal);
     }
 
-    private static (RestedXpService Service, RestedXpViewModel Model) Build(IHost host)
+    private (RestedXpService Service, RestedXpViewModel Model) Build(IHost host) => session.Run(() =>
     {
         var service = host.Services.GetRequiredService<RestedXpService>();
         return (service, new RestedXpViewModel(service, () => true, host.Services.GetRequiredService<IUiPlatform>()));
-    }
+    });
 
-    private static async Task<RestedXpViewModel> LostSession(IHost host, RestedXpApi api)
+    private async Task<RestedXpViewModel> LostSession(IHost host, RestedXpApi api)
     {
         var service = host.Services.GetRequiredService<RestedXpService>();
         await service.CompleteSignInAsync("old", "refresh", 0, "hoobi", TestContext.Current.CancellationToken);
