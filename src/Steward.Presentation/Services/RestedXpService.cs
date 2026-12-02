@@ -178,7 +178,7 @@ public sealed class RestedXpService : IDisposable
         }
 
         _accessToken = token.AccessToken;
-        _accessExpiresAt = DateTimeOffset.FromUnixTimeMilliseconds(token.ExpiresAt);
+        _accessExpiresAt = DateTimeOffset.FromUnixTimeSeconds(token.ExpiresAt);
         return _accessToken;
     }
 
