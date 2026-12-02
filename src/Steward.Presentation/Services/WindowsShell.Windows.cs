@@ -24,6 +24,28 @@ public static class WindowsShell
             ? protocol.Uri.AbsoluteUri
             : null;
 
+    public static bool ShowNotification(string title, string body)
+    {
+        if (!AppInfo.IsPackaged)
+        {
+            return false;
+        }
+
+        try
+        {
+            var xml = Windows.UI.Notifications.ToastNotificationManager.GetTemplateContent(Windows.UI.Notifications.ToastTemplateType.ToastText02);
+            var texts = xml.GetElementsByTagName("text");
+            texts[0].AppendChild(xml.CreateTextNode(title));
+            texts[1].AppendChild(xml.CreateTextNode(body));
+            Windows.UI.Notifications.ToastNotificationManager.CreateToastNotifier().Show(new Windows.UI.Notifications.ToastNotification(xml));
+            return true;
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     public static async Task LaunchUriAsync(Uri uri) => await Launcher.LaunchUriAsync(uri);
 
     public static async Task LaunchWithAppPickerAsync(Uri uri, nint ownerWindow)

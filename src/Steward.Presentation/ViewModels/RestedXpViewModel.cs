@@ -330,8 +330,12 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     private readonly Func<bool> _hasGuidesFeature;
     private readonly IUiPlatform _platform;
     private readonly Dictionary<string, SavedVariablesWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan PendingSignInLifetime = TimeSpan.FromMinutes(10);
+
     private bool _catalogueFailed;
     private bool _autoSignInTried;
+    private RestedXpPendingSignIn? _pendingSignIn;
+    private DateTimeOffset _pendingSince;
 
     public RestedXpViewModel(RestedXpService service, Func<bool> hasGuidesFeature, IUiPlatform platform)
     {
@@ -352,11 +356,25 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(RememberHintVisibility), nameof(SessionExpiredMessage))]
     public partial bool HasSavedCredentials { get; set; }
 
-    public bool RememberHintVisibility => (IsSignedIn || HasSignedInBefore) && !HasSavedCredentials && !IsSessionExpired;
+    public bool RememberHintVisibility => (IsSignedIn || HasSignedInBefore) && !HasSavedCredentials && !SessionBannerVisibility;
 
     public static string RememberHint => $"RestedXP now signs you out 10 hours after each sign-in. Turn on \"{RememberLabel}\" so Steward can sign you in again by itself.";
 
-    public string SessionExpiredMessage => HasSavedCredentials
+    public const string SignInWaitingText = "RestedXP needs you to finish signing in";
+
+    public Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
+
+    public Action? NotifySignInWaiting { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SessionBannerVisibility), nameof(SessionExpiredMessage), nameof(RememberHintVisibility))]
+    public partial bool IsSignInWaiting { get; set; }
+
+    public bool SessionBannerVisibility => IsSessionExpired || IsSignInWaiting;
+
+    public string SessionExpiredMessage => IsSignInWaiting
+        ? $"{SignInWaitingText}. The sign-in is waiting at the step that needs you."
+        : HasSavedCredentials
         ? "Your RestedXP session expired. Sign in again to keep your guides current."
         : $"Your RestedXP session expired. Sign in again, and turn on \"{RememberLabel}\" so Steward can sign you in again by itself.";
 
@@ -384,7 +402,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     public partial DateTimeOffset? LastCheckedAt { get; set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(RememberHintVisibility))]
+    [NotifyPropertyChangedFor(nameof(RememberHintVisibility), nameof(SessionBannerVisibility))]
     public partial bool IsSessionExpired { get; set; }
 
     [ObservableProperty]
@@ -526,6 +544,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             return;
         }
 
+        ExpirePendingSignIn();
         if (!_service.IsSignedIn)
         {
             if (HasSignedInBefore)
@@ -536,7 +555,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (IsRenewalDue(_service.SignedInAt, DateTimeOffset.UtcNow))
+        if (IsRenewalDue(_service.SignedInAt, Clock()))
         {
             await TryAutoSignInAsync(renew: true).ConfigureAwait(true);
             return;
@@ -638,13 +657,20 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
-            var result = await showWebSignIn(_service.SavedCredentials, false).ConfigureAwait(true);
+            var pending = TakePendingSignIn();
+            var result = pending is null
+                ? await showWebSignIn(_service.SavedCredentials, false).ConfigureAwait(true)
+                : await pending.RevealAsync().ConfigureAwait(true);
             if (IsPreview)
             {
                 return;
             }
 
-            if (!result.Remember)
+            if (result.Outcome is RestedXpSignInOutcome.Rejected && _service.SavedCredentials is { } saved)
+            {
+                RememberCredentials(saved with { Failed = true });
+            }
+            else if (!result.Remember)
             {
                 RememberCredentials(null);
             }
@@ -670,6 +696,29 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void ApplyWaitingPreview(RestedXpPendingSignIn pending)
+    {
+        _pendingSignIn = pending;
+        _pendingSince = Clock();
+        IsSignInWaiting = true;
+    }
+
+    private RestedXpPendingSignIn? TakePendingSignIn()
+    {
+        var pending = _pendingSignIn;
+        _pendingSignIn = null;
+        IsSignInWaiting = false;
+        return pending;
+    }
+
+    private void ExpirePendingSignIn()
+    {
+        if (_pendingSignIn is not null && Clock() - _pendingSince >= PendingSignInLifetime)
+        {
+            TakePendingSignIn()!.Close();
+        }
+    }
+
     public static bool IsRenewalDue(DateTimeOffset? signedInAt, DateTimeOffset now) =>
         signedInAt is { } at && now - at >= RenewAfter;
 
@@ -685,7 +734,14 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         try
         {
             var result = await showWebSignIn(saved, true).ConfigureAwait(true);
-            if (result.Outcome is RestedXpSignInOutcome.Rejected)
+            if (result.Pending is { } pending)
+            {
+                _pendingSignIn = pending;
+                _pendingSince = Clock();
+                IsSignInWaiting = true;
+                NotifySignInWaiting?.Invoke();
+            }
+            else if (result.Outcome is RestedXpSignInOutcome.Rejected)
             {
                 RememberCredentials(saved with { Failed = true });
             }
@@ -712,6 +768,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void SignOut()
     {
+        TakePendingSignIn()?.Close();
         _service.SignOut();
         HasSignedInBefore = false;
         HasSavedCredentials = false;

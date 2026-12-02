@@ -22,6 +22,7 @@ public sealed class GuidesTests(AvaloniaSession session)
     [InlineData("newer")]
     [InlineData("unfinished")]
     [InlineData("expired")]
+    [InlineData("waiting")]
     [InlineData("none")]
     [InlineData("loading")]
     public void Guides_page_renders_each_preview_scenario(string scenario) => Render(scenario, window =>
@@ -52,6 +53,33 @@ public sealed class GuidesTests(AvaloniaSession session)
     [InlineData(null, null)]
     public void Document_cookie_yields_the_auth_cookie(string? script, string? expected) =>
         Assert.Equal(expected, RestedXpWebViewWindow.CookieFromDocumentCookie(script));
+
+    [Fact]
+    public void Sign_in_action_reveals_the_waiting_window_prefilled() => session.Run(() =>
+    {
+        using var host = session.NewHost();
+        var window = host.Services.GetRequiredService<MainWindow>();
+        GuidesPreview.Apply(window.ViewModel, "waiting");
+        window.Show();
+        window.ShowGuidesPreview("waiting");
+        Dispatcher.UIThread.RunJobs();
+
+        _ = window.ShowRestedXpSignInAsync();
+        Dispatcher.UIThread.RunJobs();
+
+        var revealed = Assert.Single(window.OwnedWindows.OfType<RestedXpWebViewWindow>());
+        Assert.True(revealed.IsVisible);
+        Assert.False(window.ViewModel.RestedXp.IsSignInWaiting);
+        var frame = revealed.CaptureRenderedFrame();
+        Assert.NotNull(frame);
+        if (Environment.GetEnvironmentVariable("STEWARD_GUIDES_PNG") is { Length: > 0 } directory)
+        {
+            frame.Save(Path.Combine(directory, "revealed.png"), PngBitmapEncoderOptions.Default);
+        }
+
+        revealed.Close();
+        window.Hide();
+    });
 
     private void Render(string scenario, Func<MainWindow, object?> show, Action<object?> verify) => session.Run(() =>
     {

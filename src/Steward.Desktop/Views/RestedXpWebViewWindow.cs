@@ -38,7 +38,9 @@ public sealed class RestedXpWebViewWindow : Window
     private readonly bool _silent;
     private RestedXpCredentials? _typed;
     private bool _reading;
+    private readonly TaskCompletionSource _needsUser = new();
     private bool _codeSent;
+    private bool _revealed;
 
     public RestedXpWebViewWindow(RestedXpCredentials? saved, bool silent)
     {
@@ -91,12 +93,37 @@ public sealed class RestedXpWebViewWindow : Window
         var right = owner.Screens.All.Count > 0 ? owner.Screens.All.Max(screen => screen.Bounds.Right) : 0;
         window.Position = new PixelPoint(right + 64, 0);
         window.Show();
-        if (await Task.WhenAny(window._result.Task, Task.Delay(SilentTimeout)).ConfigureAwait(true) != window._result.Task)
+        await Task.WhenAny(window._result.Task, window._needsUser.Task, Task.Delay(SilentTimeout)).ConfigureAwait(true);
+        return window._result.Task.IsCompleted
+            ? await window._result.Task.ConfigureAwait(true)
+            : new RestedXpSignInResult(
+                RestedXpSignInOutcome.NeedsUser,
+                Pending: new RestedXpPendingSignIn(() => window.RevealAsync(owner), () => window.Finish(new RestedXpSignInResult(RestedXpSignInOutcome.Cancelled, Remember: true))));
+    }
+
+    public static Task<RestedXpSignInResult> ShowPendingPreviewAsync(Window owner) =>
+        new RestedXpWebViewWindow(new RestedXpCredentials("adventurer@example.com", "preview"), silent: true).RevealAsync(owner);
+
+    private async Task<RestedXpSignInResult> RevealAsync(Window owner)
+    {
+        _revealed = true;
+        ShowInTaskbar = true;
+        var screen = owner.Screens.ScreenFromWindow(owner) ?? owner.Screens.Primary;
+        if (screen is not null)
         {
-            window.Finish(new RestedXpSignInResult(RestedXpSignInOutcome.NeedsUser));
+            var size = PixelSize.FromSize(new Size(Width, Height), screen.Scaling);
+            Position = new PixelPoint(
+                screen.WorkingArea.X + ((screen.WorkingArea.Width - size.Width) / 2),
+                screen.WorkingArea.Y + ((screen.WorkingArea.Height - size.Height) / 2));
         }
 
-        return await window._result.Task.ConfigureAwait(true);
+        if (!IsVisible)
+        {
+            Show(owner);
+        }
+
+        Activate();
+        return await _result.Task.ConfigureAwait(true);
     }
 
     public static string FillScript(RestedXpCredentials? saved, bool submit) =>
@@ -237,7 +264,7 @@ public sealed class RestedXpWebViewWindow : Window
     {
         if (string.Equals(request?.Host, LoginHost, StringComparison.OrdinalIgnoreCase))
         {
-            _ = _webView.InvokeScript(FillScript(_saved, _silent));
+            _ = _webView.InvokeScript(FillScript(_saved, _silent && !_revealed));
         }
 
         TryHarvestOnAccountHost(request);
@@ -255,9 +282,9 @@ public sealed class RestedXpWebViewWindow : Window
                 _ = SubmitCodeAsync(totp);
                 break;
             case ("code", _) when _silent:
-                Finish(new RestedXpSignInResult(RestedXpSignInOutcome.NeedsUser));
+                _needsUser.TrySetResult();
                 break;
-            case ("rejected", _) when _silent:
+            case ("rejected", _) when _silent && !_revealed:
                 Finish(new RestedXpSignInResult(RestedXpSignInOutcome.Rejected));
                 break;
         }

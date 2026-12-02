@@ -158,7 +158,7 @@
                 Severity="Warning"
                 IsClosable="False"
                 CornerRadius="8"
-                IsOpen="{Binding RestedXp.IsSessionExpired}"
+                IsOpen="{Binding RestedXp.SessionBannerVisibility}"
                 Message="{Binding RestedXp.SessionExpiredMessage}">
                 <ui:FAInfoBar.ActionButton>
                     <Button Content="Sign in to RestedXP" Click="OnSignInClick" />

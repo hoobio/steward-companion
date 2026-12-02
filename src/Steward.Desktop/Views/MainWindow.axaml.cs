@@ -79,6 +79,8 @@ public sealed partial class MainWindow : Window
         });
         ViewModel.ShowRestedXpSignIn = () => _ = ShowRestedXpSignInAsync();
         ViewModel.RestedXp.ShowWebSignIn = (saved, silent) => RestedXpWebViewWindow.SignInAsync(this, saved, silent);
+        ViewModel.RestedXp.NotifySignInWaiting = () =>
+            WindowsShell.ShowNotification(RestedXpViewModel.SignInWaitingText, "Open Steward to finish the RestedXP sign-in. It waits for 10 minutes.");
         ViewModel.ShowChannelDialog = channel => ShowDialogAsync(new ReleaseChannelDialog(channel));
         ViewModel.ShowConfirmDialog = ConfirmAsync;
         ViewModel.ShowLinkDialog = ShowMessageAsync;
@@ -170,6 +172,13 @@ public sealed partial class MainWindow : Window
         };
         trayIcon.Clicked += (_, _) => ShowFromTray();
         TrayIcon.SetIcons(Application.Current!, [trayIcon]);
+        ViewModel.RestedXp.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(RestedXpViewModel.IsSignInWaiting))
+            {
+                trayIcon.ToolTipText = ViewModel.RestedXp.IsSignInWaiting ? $"{AppInfo.WindowTitle}: {RestedXpViewModel.SignInWaitingText}" : AppInfo.WindowTitle;
+            }
+        };
     }
 
     private void Navigate(Button item)
@@ -483,6 +492,11 @@ public sealed partial class MainWindow : Window
         {
             DispatcherTimer.RunOnce(() => _ = ShowRestedXpSignInAsync(), TimeSpan.FromSeconds(1));
             return;
+        }
+
+        if (scenario == "waiting")
+        {
+            ViewModel.RestedXp.ApplyWaitingPreview(new RestedXpPendingSignIn(() => RestedXpWebViewWindow.ShowPendingPreviewAsync(this), () => { }));
         }
 
         Navigate(GuidesItem);
@@ -1170,6 +1184,10 @@ public sealed partial class MainWindow : Window
         Activate();
         Native.ForceForeground(TryGetPlatformHandle()?.Handle ?? 0);
         ViewModel.ResumeGuildPrompt();
+        if (ViewModel.RestedXp.IsSignInWaiting)
+        {
+            _ = ShowRestedXpSignInAsync();
+        }
     }
 
     public void ShowWithoutFocus()

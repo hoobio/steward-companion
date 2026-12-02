@@ -176,6 +176,91 @@ public sealed class RestedXpSessionTests(AvaloniaSession session)
     }
 
     [Fact]
+    public async Task Step_that_needs_the_user_keeps_the_hidden_sign_in_waiting_until_revealed()
+    {
+        var api = new RestedXpApi();
+        using var host = session.Run(() => session.NewHost(() => api));
+        var model = await LostSession(host, api);
+        var notified = 0;
+        var revealed = 0;
+        var opened = 0;
+        model.NotifySignInWaiting = () => notified++;
+        model.ShowWebSignIn = (_, _) =>
+        {
+            opened++;
+            return Task.FromResult(new RestedXpSignInResult(
+                RestedXpSignInOutcome.NeedsUser,
+                Pending: new RestedXpPendingSignIn(
+                    () =>
+                    {
+                        revealed++;
+                        return Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.SignedIn, Harvest, Saved, Remember: true));
+                    },
+                    () => throw new InvalidOperationException("closed"))));
+        };
+        api.TokenStatus = HttpStatusCode.OK;
+
+        await model.RefreshSessionAsync();
+        Assert.True(model.IsSignInWaiting);
+        Assert.True(model.SessionBannerVisibility);
+        Assert.StartsWith(RestedXpViewModel.SignInWaitingText, model.SessionExpiredMessage, StringComparison.Ordinal);
+        Assert.Equal(1, notified);
+
+        await model.SignInCommand.ExecuteAsync(null);
+
+        Assert.Equal((1, 1), (opened, revealed));
+        Assert.False(model.IsSignInWaiting);
+        Assert.True(model.IsSignedIn);
+    }
+
+    [Fact]
+    public async Task Waiting_sign_in_closes_after_ten_minutes_and_the_manual_sign_in_opens_prefilled()
+    {
+        var api = new RestedXpApi();
+        using var host = session.Run(() => session.NewHost(() => api));
+        var model = await LostSession(host, api);
+        var now = DateTimeOffset.UnixEpoch.AddYears(56);
+        model.Clock = () => now;
+        var closed = 0;
+        var calls = new List<bool>();
+        model.ShowWebSignIn = (saved, silent) =>
+        {
+            calls.Add(silent);
+            return Task.FromResult(silent
+                ? new RestedXpSignInResult(RestedXpSignInOutcome.NeedsUser, Pending: new RestedXpPendingSignIn(() => throw new InvalidOperationException("revealed"), () => closed++))
+                : new RestedXpSignInResult(RestedXpSignInOutcome.Cancelled, Remember: true));
+        };
+
+        await model.RefreshSessionAsync();
+        now = now.AddMinutes(9);
+        await model.RefreshSessionAsync();
+        Assert.Equal((true, 0), (model.IsSignInWaiting, closed));
+
+        now = now.AddMinutes(1);
+        await model.RefreshSessionAsync();
+        Assert.Equal((false, 1), (model.IsSignInWaiting, closed));
+        Assert.True(model.IsSessionExpired);
+
+        await model.SignInCommand.ExecuteAsync(null);
+        Assert.Equal([true, false], calls);
+    }
+
+    [Fact]
+    public async Task Rejected_password_stops_with_no_prompt()
+    {
+        var api = new RestedXpApi();
+        using var host = session.Run(() => session.NewHost(() => api));
+        var model = await LostSession(host, api);
+        var notified = 0;
+        model.NotifySignInWaiting = () => notified++;
+        model.ShowWebSignIn = (_, _) => Task.FromResult(new RestedXpSignInResult(RestedXpSignInOutcome.Rejected));
+
+        await model.RefreshSessionAsync();
+
+        Assert.Equal((false, 0), (model.IsSignInWaiting, notified));
+    }
+
+    [Fact]
     public async Task Sign_out_deletes_the_credentials_and_the_signed_in_before_flag()
     {
         using var host = session.Run(() => session.NewHost(() => new RestedXpApi()));

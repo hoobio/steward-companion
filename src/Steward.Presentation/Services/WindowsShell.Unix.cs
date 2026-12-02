@@ -6,6 +6,8 @@ public static class WindowsShell
 
     public static string? ProtocolActivationUri() => null;
 
+    public static bool ShowNotification(string title, string body) => false;
+
     public static Task LaunchUriAsync(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);

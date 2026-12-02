@@ -277,7 +277,10 @@ public sealed record RestedXpSignInResult(
     RestedXpSignInOutcome Outcome,
     RestedXpHarvest? Harvest = null,
     RestedXpCredentials? Typed = null,
-    bool Remember = false);
+    bool Remember = false,
+    RestedXpPendingSignIn? Pending = null);
+
+public sealed record RestedXpPendingSignIn(Func<Task<RestedXpSignInResult>> RevealAsync, Action Close);
 
 public sealed record RestedXpSessionRequest(
     [property: JsonPropertyName("token")] string Token,
