@@ -96,9 +96,56 @@ public sealed class RestedXpService : IDisposable
         if (Session is not null)
         {
             RestoreBattleTag();
+            if (!HasSignedInBefore)
+            {
+                _stateStore.Save(_stateStore.Load() with { RestedXpSignedInBefore = true });
+            }
         }
 
         return Session is not null;
+    }
+
+    public bool HasSignedInBefore => _stateStore.Load().RestedXpSignedInBefore;
+
+    public DateTimeOffset? SignedInAt => _stateStore.Load().RestedXpSignedInAt;
+
+    public RestedXpCredentials? SavedCredentials
+    {
+        get
+        {
+            if (_stateStore.Load().EncryptedRestedXpCredentials is not { } stored)
+            {
+                return null;
+            }
+
+            try
+            {
+                var json = Encoding.UTF8.GetString(SecretProtection.Unprotect(Convert.FromBase64String(stored), _logger));
+                return JsonSerializer.Deserialize(json, CompanionJsonContext.Default.RestedXpCredentials);
+            }
+            catch (Exception ex) when (ex is FormatException or CryptographicException or JsonException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public void RememberCredentials(RestedXpCredentials? credentials)
+    {
+        string? encrypted = null;
+        if (credentials is not null)
+        {
+            var json = JsonSerializer.Serialize(credentials, CompanionJsonContext.Default.RestedXpCredentials);
+            if (SecretProtection.Protect(Encoding.UTF8.GetBytes(json), _logger) is not { } blob)
+            {
+                _logger.Info("RestedXP credentials not saved: no secret store is available");
+                return;
+            }
+
+            encrypted = Convert.ToBase64String(blob);
+        }
+
+        _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpCredentials = encrypted });
     }
 
     private void RestoreBattleTag()
@@ -131,6 +178,7 @@ public sealed class RestedXpService : IDisposable
     {
         _ = DeleteRemoteSessionAsync();
         ClearLocal();
+        _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpCredentials = null, RestedXpSignedInBefore = false, RestedXpSignedInAt = null });
     }
 
     private async Task DeleteRemoteSessionAsync()
@@ -503,6 +551,7 @@ public sealed class RestedXpService : IDisposable
     private void Store(string username)
     {
         Session = new RestedXpSession(username);
+        _stateStore.Save(_stateStore.Load() with { RestedXpSignedInBefore = true, RestedXpSignedInAt = DateTimeOffset.UtcNow });
 
         var json = JsonSerializer.Serialize(Session, CompanionJsonContext.Default.RestedXpSession);
         if (SecretProtection.Protect(Encoding.UTF8.GetBytes(json), _logger) is not { } blob)

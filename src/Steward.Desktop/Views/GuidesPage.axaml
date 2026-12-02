@@ -156,13 +156,12 @@
             <ui:FAInfoBar
                 x:Name="SessionExpiredBar"
                 Severity="Warning"
-                IsClosable="True"
+                IsClosable="False"
                 CornerRadius="8"
-                CloseButtonClick="OnSessionBarClosed"
                 IsOpen="{Binding RestedXp.IsSessionExpired}"
-                Message="Your RestedXP session expired. Sign in again.">
+                Message="Your RestedXP session expired. Sign in again to keep your guides current.">
                 <ui:FAInfoBar.ActionButton>
-                    <Button Content="Sign in" Click="OnSignInClick" />
+                    <Button Content="Sign in to RestedXP" Click="OnSignInClick" />
                 </ui:FAInfoBar.ActionButton>
             </ui:FAInfoBar>
 

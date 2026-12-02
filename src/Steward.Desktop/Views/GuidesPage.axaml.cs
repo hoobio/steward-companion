@@ -39,6 +39,4 @@ public sealed partial class GuidesPage : UserControl
     }
 
     private void OnSignInClick(object? sender, RoutedEventArgs e) => ViewModel?.ShowRestedXpSignIn?.Invoke();
-
-    private void OnSessionBarClosed(FAInfoBar sender, EventArgs args) => ViewModel?.NavigateToAddons?.Invoke();
 }

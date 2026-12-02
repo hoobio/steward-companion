@@ -323,11 +323,15 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
 
     private static readonly TimeSpan DownloadingDelay = TimeSpan.FromMilliseconds(300);
 
+    // RestedXP's Keycloak ends every session 10 hours after sign-in and a refresh cannot extend it.
+    private static readonly TimeSpan RenewAfter = TimeSpan.FromHours(9.5);
+
     private readonly RestedXpService _service;
     private readonly Func<bool> _hasGuidesFeature;
     private readonly IUiPlatform _platform;
     private readonly Dictionary<string, SavedVariablesWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     private bool _catalogueFailed;
+    private bool _autoSignInTried;
 
     public RestedXpViewModel(RestedXpService service, Func<bool> hasGuidesFeature, IUiPlatform platform)
     {
@@ -337,6 +341,8 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         IsSignedIn = service.TryRestore();
         SignedInAs = service.Username;
         BattleTag = service.BattleTag;
+        HasSignedInBefore = service.HasSignedInBefore;
+        IsSessionExpired = HasSignedInBefore && !IsSignedIn;
     }
 
     public ObservableCollection<RestedXpInstallViewModel> Guides { get; } = [];
@@ -358,7 +364,10 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial bool IsSessionExpired { get; set; }
 
-    public Func<Task<RestedXpHarvest?>>? ShowWebSignIn { get; set; }
+    [ObservableProperty]
+    public partial bool HasSignedInBefore { get; set; }
+
+    public Func<RestedXpCredentials?, bool, Task<RestedXpSignInResult>>? ShowWebSignIn { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ErrorVisibility))]
@@ -488,8 +497,24 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
 
     public async Task RefreshSessionAsync()
     {
-        if (IsPreview || !_service.IsSignedIn || !_hasGuidesFeature())
+        if (IsPreview || !_hasGuidesFeature())
         {
+            return;
+        }
+
+        if (!_service.IsSignedIn)
+        {
+            if (HasSignedInBefore)
+            {
+                await TryAutoSignInAsync().ConfigureAwait(true);
+            }
+
+            return;
+        }
+
+        if (IsRenewalDue(_service.SignedInAt, DateTimeOffset.UtcNow))
+        {
+            await TryAutoSignInAsync(renew: true).ConfigureAwait(true);
             return;
         }
 
@@ -589,15 +614,27 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
-            if (await showWebSignIn().ConfigureAwait(true) is not { } harvest || IsPreview)
+            var result = await showWebSignIn(_service.SavedCredentials, false).ConfigureAwait(true);
+            if (IsPreview)
             {
                 return;
             }
 
-            await _service
-                .CompleteSignInAsync(harvest.Token, harvest.RefreshToken, harvest.ExpiresAt, harvest.Username, CancellationToken.None)
-                .ConfigureAwait(true);
-            await AfterSignInAsync().ConfigureAwait(true);
+            if (!result.Remember)
+            {
+                _service.RememberCredentials(null);
+            }
+
+            if (result is not { Outcome: RestedXpSignInOutcome.SignedIn, Harvest: { } harvest })
+            {
+                return;
+            }
+
+            await CompleteSignInAsync(harvest).ConfigureAwait(true);
+            if (result is { Remember: true, Typed: { } typed })
+            {
+                _service.RememberCredentials(typed with { Failed = false });
+            }
         }
         catch (Exception ex) when (IsRecoverable(ex))
         {
@@ -609,10 +646,50 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         }
     }
 
+    public static bool IsRenewalDue(DateTimeOffset? signedInAt, DateTimeOffset now) =>
+        signedInAt is { } at && now - at >= RenewAfter;
+
+    private async Task TryAutoSignInAsync(bool renew = false)
+    {
+        if (_autoSignInTried || IsPreview || (IsSignedIn && !renew) || ShowWebSignIn is not { } showWebSignIn || !_hasGuidesFeature()
+            || _service.SavedCredentials is not { Failed: false } saved)
+        {
+            return;
+        }
+
+        _autoSignInTried = true;
+        try
+        {
+            var result = await showWebSignIn(saved, true).ConfigureAwait(true);
+            if (result.Outcome is RestedXpSignInOutcome.Rejected)
+            {
+                _service.RememberCredentials(saved with { Failed = true });
+            }
+            else if (result is { Outcome: RestedXpSignInOutcome.SignedIn, Harvest: { } harvest })
+            {
+                await CompleteSignInAsync(harvest).ConfigureAwait(true);
+            }
+        }
+        catch (Exception ex) when (IsRecoverable(ex))
+        {
+            ErrorMessage = ex.Message;
+        }
+    }
+
+    private async Task CompleteSignInAsync(RestedXpHarvest harvest)
+    {
+        await _service
+            .CompleteSignInAsync(harvest.Token, harvest.RefreshToken, harvest.ExpiresAt, harvest.Username, CancellationToken.None)
+            .ConfigureAwait(true);
+        _autoSignInTried = false;
+        await AfterSignInAsync().ConfigureAwait(true);
+    }
+
     [RelayCommand]
     private void SignOut()
     {
         _service.SignOut();
+        HasSignedInBefore = false;
         IsSignedIn = false;
         SignedInAs = null;
         BattleTag = null;
@@ -629,6 +706,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     private async Task AfterSignInAsync()
     {
         IsSignedIn = _service.IsSignedIn;
+        HasSignedInBefore = _service.HasSignedInBefore;
         IsSessionExpired = false;
         SignedInAs = _service.Username;
         foreach (var card in Guides)
@@ -647,6 +725,8 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         {
             card.IsSessionActive = false;
         }
+
+        _ = TryAutoSignInAsync();
     }
 
     private async Task OnChoiceChangedAsync(RestedXpInstallViewModel card)

@@ -23,4 +23,4 @@ Every `/api/me` guild entry also carries its own `features`, that guild's resolv
 
 ## RestedXP sign-in
 
-RestedXP has no password grant for Steward. The user signs in to the RestedXP web login in an embedded webview, Steward harvests the `rxp_cross_auth_token` cookie, and steward-server (`POST /api/restedxp/session`, `GET /api/restedxp/token`, `DELETE /api/restedxp/session`, authenticated by `gg_session`) keeps the RestedXP token refreshed. The desktop stores only the username and fetches a current access token on demand. See [restedxp-client.md](restedxp-client.md).
+RestedXP has no password grant for Steward. The user signs in to the RestedXP web login in an embedded webview, Steward harvests the `rxp_cross_auth_token` cookie, and steward-server (`POST /api/restedxp/session`, `GET /api/restedxp/token`, `DELETE /api/restedxp/session`, authenticated by `gg_session`) keeps the RestedXP token refreshed. The desktop stores the username and, when the user opts in, the RestedXP username and password (through `SecretProtection`, never sent to steward-server), and fetches a current access token on demand. See [restedxp-client.md](restedxp-client.md).

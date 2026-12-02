@@ -78,7 +78,7 @@ public sealed partial class MainWindow : Window
             _ => AddonsItem,
         });
         ViewModel.ShowRestedXpSignIn = () => _ = ShowRestedXpSignInAsync();
-        ViewModel.RestedXp.ShowWebSignIn = () => RestedXpWebViewWindow.SignInAsync(this);
+        ViewModel.RestedXp.ShowWebSignIn = (saved, silent) => RestedXpWebViewWindow.SignInAsync(this, saved, silent);
         ViewModel.ShowChannelDialog = channel => ShowDialogAsync(new ReleaseChannelDialog(channel));
         ViewModel.ShowConfirmDialog = ConfirmAsync;
         ViewModel.ShowLinkDialog = ShowMessageAsync;
@@ -538,7 +538,7 @@ public sealed partial class MainWindow : Window
         {
             Navigate(GuidesItem);
         }
-        else if (PageHost.Content is GuidesPage)
+        else if (PageHost.Content is GuidesPage && !ViewModel.GuidesVisibility)
         {
             Navigate(AddonsItem);
         }

@@ -259,6 +259,26 @@ public sealed record SelectedGuildRequest(
 
 public sealed record RestedXpHarvest(string Token, string RefreshToken, long ExpiresAt, string? Username);
 
+public sealed record RestedXpCredentials(
+    [property: JsonPropertyName("username")] string Username,
+    [property: JsonPropertyName("password")] string Password,
+    [property: JsonPropertyName("failed")] bool Failed = false,
+    [property: JsonPropertyName("totp_secret")] string? TotpSecret = null);
+
+public enum RestedXpSignInOutcome
+{
+    SignedIn,
+    Cancelled,
+    NeedsUser,
+    Rejected,
+}
+
+public sealed record RestedXpSignInResult(
+    RestedXpSignInOutcome Outcome,
+    RestedXpHarvest? Harvest = null,
+    RestedXpCredentials? Typed = null,
+    bool Remember = false);
+
 public sealed record RestedXpSessionRequest(
     [property: JsonPropertyName("token")] string Token,
     [property: JsonPropertyName("refreshToken")] string RefreshToken,
@@ -347,7 +367,10 @@ public sealed record AppState(
     [property: JsonPropertyName("install_products")] Dictionary<string, string> InstallProducts = null!,
     [property: JsonPropertyName("selected_install")] string? SelectedInstall = null,
     [property: JsonPropertyName("ignored_addons")] List<string> IgnoredAddons = null!,
-    [property: JsonPropertyName("restedxp_forced_guides")] Dictionary<string, List<string>> RestedXpForcedGuides = null!)
+    [property: JsonPropertyName("restedxp_forced_guides")] Dictionary<string, List<string>> RestedXpForcedGuides = null!,
+    [property: JsonPropertyName("restedxp_credentials")] string? EncryptedRestedXpCredentials = null,
+    [property: JsonPropertyName("restedxp_signed_in_before")] bool RestedXpSignedInBefore = false,
+    [property: JsonPropertyName("restedxp_signed_in_at")] DateTimeOffset? RestedXpSignedInAt = null)
 {
     [JsonPropertyName("channel")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -448,6 +471,7 @@ public sealed record ProviderAddonsState(
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(RestedXpCachedGuide))]
 [JsonSerializable(typeof(RestedXpCookie))]
+[JsonSerializable(typeof(RestedXpCredentials))]
 [JsonSerializable(typeof(RestedXpGuideResponse))]
 [JsonSerializable(typeof(RestedXpAccessToken))]
 [JsonSerializable(typeof(RestedXpProduct[]))]

@@ -207,7 +207,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RestedXp = new RestedXpViewModel(restedXpService, () => HasGuidesFeature, platform);
         RestedXp.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(RestedXpViewModel.IsSignedIn))
+            if (e.PropertyName is nameof(RestedXpViewModel.IsSignedIn) or nameof(RestedXpViewModel.HasSignedInBefore))
             {
                 SyncRestedXpRows();
                 OnPropertyChanged(nameof(GuidesVisibility));
@@ -547,7 +547,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool SyncBadgeVisibility => Sync.HasWaiting;
 
     public bool GuidesVisibility => IsGuidesPreview
-        || (HasGuidesFeature && RestedXp.IsSignedIn && Installs.Any(HasRestedXp));
+        || (HasGuidesFeature && (RestedXp.IsSignedIn || RestedXp.HasSignedInBefore) && Installs.Any(HasRestedXp));
 
     public bool AddonSettingsVisibility => SelectedInstall is { } install && install.AddonRows.Any(row =>
         string.Equals(row.AddonId, AddonSettingsViewModel.AddonId, StringComparison.OrdinalIgnoreCase)
