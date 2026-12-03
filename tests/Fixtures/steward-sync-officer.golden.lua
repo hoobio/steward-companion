@@ -170,6 +170,7 @@ Steward.LoadSync({
 				["level"] = 60,
 				["classId"] = 11,
 				["linkedUserId"] = "300000000000000003",
+				["linkSource"] = "sync",
 			},
 			{
 				["guid"] = "Player-5826-0A1B2C3E",

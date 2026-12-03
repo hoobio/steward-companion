@@ -115,7 +115,7 @@ The app reads a small part of the payload for its own screens (`SyncDocument` bu
 | Payload key | Used for |
 | --- | --- |
 | `directory.people[]`: `id`, `name`, `mainGuid` | The not-linked rejection text. |
-| `directory.characters[]`: `guid`, `name`, `level`, `classId`, `linkedUserId` | Which characters are the user's own, the not-linked text and the professions push selection. An absent `characters` key is not the same as an empty one. |
+| `directory.characters[]`: `guid`, `name`, `level`, `classId`, `linkedUserId` | Which characters are the user's own, the not-linked text and the professions push selection. An absent `characters` key is not the same as an empty one. The optional `linkSource` (`sync`, `journey` or `armory`) is not read by the app: the converter writes the whole `directory` to `StewardSync.lua`, so it reaches the addon as `["linkSource"]` on the same entry, and an entry without it renders as before. |
 | `directory.professions` | The count on the Sync page. |
 | `members` | The count on the Sync page for an officer. |
 | `catalogue` | The profession count on the Sync page. |

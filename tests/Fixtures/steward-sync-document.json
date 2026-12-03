@@ -48,7 +48,7 @@
       { "id": "400000000000000004", "name": "Outsider", "main_guid": null, "avatar_url": null }
     ],
     "characters": [
-      { "guid": "Player-5826-0A1B2C3D", "name": "Leafy", "level": 60, "class_id": 11, "linked_user_id": "300000000000000003" },
+      { "guid": "Player-5826-0A1B2C3D", "name": "Leafy", "level": 60, "class_id": 11, "linked_user_id": "300000000000000003", "link_source": "sync" },
       { "guid": "Player-5826-0A1B2C3E", "name": "Twiggy", "level": 12, "class_id": 8, "linked_user_id": null }
     ]
   },
