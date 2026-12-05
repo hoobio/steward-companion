@@ -37,7 +37,6 @@ Steward.LoadSync({
 				["spec"] = "Restoration",
 				["role"] = "Healer",
 			},
-			["secondary"] = nil,
 			["main"] = {
 				["guid"] = "Player-5826-0A1B2C3D",
 				["name"] = "Leafy",
@@ -48,19 +47,13 @@ Steward.LoadSync({
 		{
 			["userId"] = "400000000000000004",
 			["name"] = "Outsider",
-			["displayName"] = nil,
-			["discordTag"] = nil,
-			["status"] = nil,
 			["origin"] = {
 			},
 			["flags"] = {
 			},
-			["rating"] = nil,
-			["notes"] = nil,
 			["notesWarning"] = false,
 			["signups"] = 0,
 			["lastSignupAt"] = 0,
-			["primary"] = nil,
 			["secondary"] = {
 				["class"] = "Mage",
 				["spec"] = "Frost",
@@ -73,11 +66,12 @@ Steward.LoadSync({
 			["id"] = "300000000000000003",
 			["name"] = "peer",
 			["nick"] = "Peer",
+			["username"] = "peer_user",
 		},
 		{
 			["id"] = "400000000000000004",
 			["name"] = "outsider",
-			["nick"] = nil,
+			["username"] = "outsider_user",
 		},
 	},
 	["statuses"] = {
@@ -101,7 +95,6 @@ Steward.LoadSync({
 				["name"] = "Minor Healing Potion",
 				["header"] = "Potions",
 				["itemId"] = 118,
-				["tools"] = nil,
 				["reagents"] = {
 					{
 						["itemId"] = 2447,
@@ -110,8 +103,6 @@ Steward.LoadSync({
 					},
 					{
 						["itemId"] = 765,
-						["name"] = nil,
-						["count"] = nil,
 					},
 				},
 				["order"] = 1,
@@ -124,17 +115,9 @@ Steward.LoadSync({
 			{
 				["recipeId"] = 3170,
 				["name"] = "Weak Troll's Blood Potion",
-				["header"] = nil,
-				["itemId"] = nil,
 				["tools"] = "Alchemy Lab",
 				["reagents"] = {
 				},
-				["order"] = nil,
-				["grey"] = nil,
-				["orangeTo"] = nil,
-				["yellowFrom"] = nil,
-				["yellowTo"] = nil,
-				["greenFrom"] = nil,
 			},
 		},
 	},
@@ -160,7 +143,6 @@ Steward.LoadSync({
 			{
 				["id"] = "400000000000000004",
 				["name"] = "Outsider",
-				["mainGuid"] = nil,
 			},
 		},
 		["characters"] = {
@@ -170,6 +152,7 @@ Steward.LoadSync({
 				["level"] = 60,
 				["classId"] = 11,
 				["linkedUserId"] = "300000000000000003",
+				["armoryGuild"] = "Other Guild",
 				["linkSource"] = "sync",
 			},
 			{
@@ -177,7 +160,6 @@ Steward.LoadSync({
 				["name"] = "Twiggy",
 				["level"] = 12,
 				["classId"] = 8,
-				["linkedUserId"] = nil,
 			},
 		},
 		["professions"] = {
@@ -212,6 +194,10 @@ Steward.LoadSync({
 	},
 	["links"] = {
 		["Player-5826-0A1B2C3D"] = "300000000000000003",
+	},
+	["linkSetAt"] = {
+		["Player-5826-0A1B2C3D"] = 1760000000,
+		["Player-5826-0A1B2C3E"] = 1759990000,
 	},
 	["rankTargets"] = {
 		["Player-5826-0A1B2C3D"] = 4,
@@ -248,23 +234,143 @@ Steward.LoadSync({
 			"Player-5826-0A1B2C3D",
 		},
 	},
+	["specLists"] = {
+		["specs"] = {
+			["warrior/dps"] = {
+				["label"] = "Warrior",
+				["classId"] = 1,
+				["trees"] = {
+					"Arms",
+					"Fury",
+				},
+				["consumes"] = {
+					{
+						["kind"] = "recipe",
+						["recipeId"] = 17635,
+						["profession"] = "Alchemy",
+						["name"] = "Flask of the Titans",
+						["itemId"] = 13510,
+						["reagents"] = {
+							{
+								["itemId"] = 8846,
+								["count"] = 30,
+							},
+							{
+								["itemId"] = 13423,
+								["count"] = 10,
+							},
+						},
+						["header"] = "Flask",
+					},
+					{
+						["kind"] = "quest",
+						["recipeId"] = -2581,
+						["profession"] = "Quest",
+						["name"] = "R.O.I.D.S.",
+						["itemId"] = 8410,
+						["header"] = "Quest buffs",
+						["side"] = "Both",
+						["steps"] = {
+							{
+								["questId"] = 2581,
+								["name"] = "Snickerfang Jowls",
+								["repeatable"] = false,
+								["reagents"] = {
+									{
+										["itemId"] = 8391,
+										["count"] = 3,
+									},
+								},
+								["giver"] = {
+									["npcId"] = 7506,
+									["name"] = "Bloodmage Lynnore",
+									["map"] = 1419,
+									["x"] = 51.2,
+									["y"] = 14.4,
+								},
+							},
+						},
+					},
+				},
+				["enchants"] = {
+					{
+						["slot"] = 9,
+						["slotName"] = "Wrist",
+						["options"] = {
+							{
+								["kind"] = "recipe",
+								["recipeId"] = 20010,
+								["profession"] = "Enchanting",
+								["name"] = "Enchant Bracer - Superior Strength",
+								["reagents"] = {
+									{
+										["itemId"] = 16204,
+										["count"] = 6,
+									},
+								},
+								["rank"] = 1,
+								["enchantId"] = 1885,
+							},
+							{
+								["kind"] = "item",
+								["recipeId"] = -10273602,
+								["profession"] = "Item",
+								["name"] = "Item 273602",
+								["reagents"] = {
+									{
+										["itemId"] = 273602,
+										["count"] = 1,
+									},
+								},
+								["rank"] = 2,
+								["enchantId"] = 7663,
+								["itemId"] = 273602,
+							},
+						},
+					},
+				},
+			},
+			["paladin/holy"] = {
+				["label"] = "Holy",
+				["classId"] = 2,
+				["trees"] = {
+					"Holy",
+				},
+				["consumes"] = {
+				},
+				["enchants"] = {
+				},
+			},
+		},
+	},
 	["gearSets"] = {
 		{
 			["name"] = "Fury",
 			["class"] = "WARRIOR",
 			["character"] = "Player-5826-0A1B2C3D",
 			["items"] = {
-				[1] = {
+				{
 					["id"] = 12640,
 					["enchant"] = 1506,
 				},
-				[4] = {
+				nil,
+				nil,
+				{
 					["id"] = 13340,
 				},
-				[11] = {
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				{
 					["id"] = 17063,
 				},
-				[15] = {
+				nil,
+				nil,
+				nil,
+				{
 					["id"] = 19019,
 					["enchant"] = 1900,
 				},
