@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/hoobio/steward-companion/compare/v0.36.1...v0.37.0) (2026-12-11)
+
+
+### Features
+
+* ✨ Forward the raidLoot record on the characters push, kept for members even without a professions record ([828071b](https://github.com/hoobio/steward-companion/commit/828071be26c4621a69eee785276abf8295d32e2c))
+
 ## [0.36.1](https://github.com/hoobio/steward-companion/compare/v0.36.0...v0.36.1) (2026-12-02)
 
 
