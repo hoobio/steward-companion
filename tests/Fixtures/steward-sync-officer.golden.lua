@@ -5,6 +5,7 @@ Steward.LoadSync({
 			"talents",
 			"notes",
 			"linkSet",
+			"raidLoot",
 		},
 	},
 	["roster"] = {

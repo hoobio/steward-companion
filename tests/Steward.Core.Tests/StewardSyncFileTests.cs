@@ -56,7 +56,7 @@ public sealed class StewardSyncFileTests : IDisposable
     {
         var companion = Parse(StewardSyncFile.Render(SamplePayload())).GetTable("companion")!;
 
-        Assert.Equal(["talents", "notes", "linkSet"], companion.GetTable("forwards")!.Items.Select(item => item.Text));
+        Assert.Equal(["talents", "notes", "linkSet", "raidLoot"], companion.GetTable("forwards")!.Items.Select(item => item.Text));
     }
 
     [Fact]

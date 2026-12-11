@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Steward.Core.Tests;
 
@@ -241,6 +242,36 @@ public sealed class CharacterProfessionsTests
 
         var character = Assert.Single(filtered);
         Assert.Equal("Player-4395-0A1B2C3D", character.CharacterGuid);
+    }
+
+    [Fact]
+    public void FilterToProfessionsOnly_KeepsACharacterWithOnlyARaidLootRecord()
+    {
+        var looter = new CharacterObservation(
+            "Player-4395-0A1B2C3D", "Hoobi", "Nightslayer", "Stormrage", 60, 1, 2, 1, null, null, false, null);
+        var other = new CharacterObservation(
+            "Player-4395-11111111", "Grug", "Nightslayer", "Stormrage", 58, 7, 3, 2, null, null, false, null);
+        var snapshot = new SavedVariablesSnapshot(
+            [], null, [], [], [], 0,
+            [looter, other],
+            "irrelevant",
+            new Dictionary<string, CharacterProfessions>(),
+            new Dictionary<string, ProfessionCatalogue>())
+        {
+            Forwarded = new Dictionary<string, JsonObject>
+            {
+                ["Player-4395-0A1B2C3D"] = new() { ["raidLoot"] = new JsonObject { ["observedAt"] = 1795000000 } },
+                ["Player-4395-11111111"] = new() { ["notes"] = new JsonObject { ["observedAt"] = 1795000000 } },
+            },
+        };
+
+        var kept = Assert.Single(CharacterSyncMapping.FilterToProfessionsOnly(snapshot));
+        Assert.Equal("Player-4395-0A1B2C3D", kept.CharacterGuid);
+
+        var entry = CharacterSyncMapping.ToEntry(kept, snapshot.Professions, snapshot.Gear, snapshot.Forwarded);
+        Assert.Null(entry.Professions);
+        Assert.Equal(["raidLoot"], entry.Forwarded!.Keys);
+        Assert.NotEmpty(CharacterSyncMapping.ProfessionsFingerprint(null, null, snapshot.Forwarded[kept.CharacterGuid]));
     }
 
     [Fact]

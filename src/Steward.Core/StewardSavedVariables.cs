@@ -11,7 +11,7 @@ public static class StewardSavedVariables
     private const string AccountGlobal = "StewardDB";
     private const string CharacterGlobal = "StewardCharDB";
 
-    internal static readonly string[] ForwardedKeys = ["talents", "notes", "linkSet"];
+    internal static readonly string[] ForwardedKeys = ["talents", "notes", "linkSet", "raidLoot"];
 
     public static IReadOnlyList<string> FindFiles(string flavourPath)
     {

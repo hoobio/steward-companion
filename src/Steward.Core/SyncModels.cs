@@ -413,7 +413,7 @@ public static class CharacterSyncMapping
         ranks.AddonVersion);
 
     public static IReadOnlyList<CharacterObservation> FilterToProfessionsOnly(SavedVariablesSnapshot snapshot) =>
-        [.. snapshot.Characters.Where(c => snapshot.Professions.ContainsKey(c.CharacterGuid))];
+        [.. snapshot.Characters.Where(c => snapshot.Professions.ContainsKey(c.CharacterGuid) || snapshot.Forwarded.GetValueOrDefault(c.CharacterGuid)?.ContainsKey("raidLoot") == true)];
 
     public static bool IsAllowedGuild(string? guild, IReadOnlyList<string>? allowedGuilds) =>
         allowedGuilds is null
@@ -467,9 +467,9 @@ public static class CharacterSyncMapping
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonical, CompanionJsonContext.Default.CharacterSyncRequest)));
     }
 
-    public static string ProfessionsFingerprint(CharacterProfessions professions, CharacterGear? gear = null, JsonObject? forwarded = null)
+    public static string ProfessionsFingerprint(CharacterProfessions? professions, CharacterGear? gear = null, JsonObject? forwarded = null)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(Canonical(professions), CompanionJsonContext.Default.CharacterProfessions);
+        var bytes = professions is null ? [] : JsonSerializer.SerializeToUtf8Bytes(Canonical(professions), CompanionJsonContext.Default.CharacterProfessions);
         if (gear is not null)
         {
             bytes = [.. bytes, .. JsonSerializer.SerializeToUtf8Bytes(Canonical(gear), CompanionJsonContext.Default.CharacterGear)];
@@ -564,7 +564,7 @@ public static class ProfessionsPushSelection
     {
         var fingerprints = characters.ToDictionary(
             c => c.CharacterGuid,
-            c => CharacterSyncMapping.ProfessionsFingerprint(professions[c.CharacterGuid], gear?.GetValueOrDefault(c.CharacterGuid), forwarded?.GetValueOrDefault(c.CharacterGuid)),
+            c => CharacterSyncMapping.ProfessionsFingerprint(professions.GetValueOrDefault(c.CharacterGuid), gear?.GetValueOrDefault(c.CharacterGuid), forwarded?.GetValueOrDefault(c.CharacterGuid)),
             StringComparer.Ordinal);
         var catalogueFingerprint = catalogue.Count == 0 ? null : CharacterSyncMapping.CatalogueFingerprint(catalogue);
         var selected = characters

@@ -73,7 +73,7 @@ No rule turns a digit string into a number, so Discord ids and guids stay string
 The file starts with the overlay, then the payload keys in document order:
 
 1. `writtenAt`, the unix second of the write.
-2. `companion`, `{ forwards = { "talents", "notes", "linkSet" } }`: the character sub-records this build forwards to the server (`StewardSavedVariables.ForwardedKeys`). It is written in every state, signed out included.
+2. `companion`, `{ forwards = { "talents", "notes", "linkSet", "raidLoot" } }`: the character sub-records this build forwards to the server (`StewardSavedVariables.ForwardedKeys`). It is written in every state, signed out included.
 3. `fingerprint`.
 4. `avatar`, only when `Avatar.tga` was written.
 
