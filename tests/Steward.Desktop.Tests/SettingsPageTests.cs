@@ -112,6 +112,7 @@ public sealed class SettingsPageTests(AvaloniaSession session)
         var window = Host(page);
         var group = (StackPanel)page.FindControl<SettingsCard>("MinimizeToTrayCard")!.Parent!;
         var cards = group.Children.OfType<SettingsCard>().ToList();
+        cards.ForEach(card => card.IsVisible = true);
         cards[0].IsVisible = false;
         cards[^1].IsVisible = false;
         window.CaptureRenderedFrame();
