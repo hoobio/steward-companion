@@ -560,7 +560,6 @@ public sealed class AddonUpdater
         using var archive = ZipFile.OpenRead(filePath);
         foreach (var entry in archive.Entries)
         {
-            // ZipArchiveEntry.Open does not check the entry's CRC on read (.NET 10, verified 23 Oct 2026).
             using var stream = entry.Open();
             if (Crc32(stream) != entry.Crc32)
             {

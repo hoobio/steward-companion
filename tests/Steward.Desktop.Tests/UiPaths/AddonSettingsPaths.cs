@@ -78,7 +78,7 @@ public sealed class AddonSettingsPaths(AvaloniaSession session)
 
             var picker = world.ByName<ComboBox>("SettingsAccountPicker");
             picker.IsDropDownOpen = true;
-            WaitFor(() => world.Roots.Count() > 1 || world.Window.OpenedPopups.Any());
+            WaitFor(() => world.Roots.Count() > 1 || world.Window.OpenedPopups.Count > 0);
             var list = Assert.IsType<Border>(picker.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.Popup>().Single(popup => popup.Name == "PART_Popup").Child);
             WaitFor(() => Steward.Desktop.Styles.Acrylic.GetMode(list) == Steward.Desktop.Styles.AcrylicMode.Blur && list.Background is Avalonia.Media.ImageBrush);
             Save(world, "sync-account-picker");

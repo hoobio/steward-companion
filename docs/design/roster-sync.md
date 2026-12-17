@@ -7,7 +7,7 @@ How the three halves of Steward move guild data between Discord and the game.
 | Repo | Local clone | Role |
 | --- | --- | --- |
 | `steward-server` (ADO Hoobi/Hoobi) | `D:\steward-server` | .NET 10 services and the React web app. Holds the Discord-side truth: the roster, the Discord member list, sign-ups, attendance. Source of record for people. |
-| `hoobio/steward-companion` | `D:\steward-companion` | .NET 10 WinUI 3 desktop app. The only party that can talk to both sides. Pulls from steward-server over HTTP, writes files into the addon folder, reads files out of `WTF`. |
+| `hoobio/steward-companion` | `D:\steward-companion` | .NET 11 Avalonia desktop app. The only party that can talk to both sides. Pulls from steward-server over HTTP, writes files into the addon folder, reads files out of `WTF`. |
 | `hoobio/Steward` | `D:\Steward` | The in-game addon. Renders what the app writes, records what happens in game. Source of record for characters. |
 
 The addon and steward-server never speak to each other. The WoW Lua sandbox has no sockets and no file IO, so every exchange goes through the desktop app.

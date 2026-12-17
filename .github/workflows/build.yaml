@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DOTNET_SDK_VERSION: "10.0.405"
+  DOTNET_SDK_VERSION: "11.0.101"
   SOLUTION_PATH: Steward.slnx
   PROJECT_PATH: src/Steward.Desktop/Steward.Desktop.csproj
   WIX_SOURCE_PATH: installer/Steward.wxs
@@ -88,10 +88,10 @@ jobs:
       - name: Build and test
         if: runner.os == 'Linux'
         run: |
-          dotnet build tests/Steward.Core.Tests/Steward.Core.Tests.csproj -c Release -f net10.0 -p:EnableWindowsTargeting=true
-          dotnet build tests/Steward.Desktop.Tests/Steward.Desktop.Tests.csproj -c Release -f net10.0 -p:EnableWindowsTargeting=true
-          dotnet test --project tests/Steward.Core.Tests/Steward.Core.Tests.csproj -c Release -f net10.0 --no-build -p:EnableWindowsTargeting=true
-          xvfb-run -a -s "-screen 0 1920x1200x24" dotnet test --project tests/Steward.Desktop.Tests/Steward.Desktop.Tests.csproj -c Release -f net10.0 --no-build -p:EnableWindowsTargeting=true
+          dotnet build tests/Steward.Core.Tests/Steward.Core.Tests.csproj -c Release -f net11.0 -p:EnableWindowsTargeting=true
+          dotnet build tests/Steward.Desktop.Tests/Steward.Desktop.Tests.csproj -c Release -f net11.0 -p:EnableWindowsTargeting=true
+          dotnet test --project tests/Steward.Core.Tests/Steward.Core.Tests.csproj -c Release -f net11.0 --no-build -p:EnableWindowsTargeting=true
+          xvfb-run -a -s "-screen 0 1920x1200x24" dotnet test --project tests/Steward.Desktop.Tests/Steward.Desktop.Tests.csproj -c Release -f net11.0 --no-build -p:EnableWindowsTargeting=true
 
   build-msi:
     name: Build MSI
@@ -130,7 +130,7 @@ jobs:
             $attempt++
             dotnet publish $env:PROJECT_PATH `
               -c Release `
-              -f net10.0-windows10.0.26100.0 `
+              -f net11.0-windows10.0.26100.0 `
               -r win-x64 `
               --self-contained `
               -p:PublishSingleFile=false `

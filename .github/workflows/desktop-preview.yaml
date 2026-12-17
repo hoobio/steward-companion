@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DOTNET_SDK_VERSION: "10.0.405"
+  DOTNET_SDK_VERSION: "11.0.101"
   PROJECT_PATH: src/Steward.Desktop/Steward.Desktop.csproj
   AVALONIA_TELEMETRY_OPTOUT: "1"
 
@@ -224,7 +224,7 @@ jobs:
           $attempt = 0
           do {
             $attempt++
-            dotnet publish $env:PROJECT_PATH -c Release -f net10.0-windows10.0.26100.0 -r win-x64 --self-contained `
+            dotnet publish $env:PROJECT_PATH -c Release -f net11.0-windows10.0.26100.0 -r win-x64 --self-contained `
               -p:PublishSingleFile=false -p:GitHubRelease=true -p:Version=$env:RELEASE_VERSION -o publish\x64
             if ($LASTEXITCODE -eq 0) { break }
             Write-Host "dotnet publish failed (exit $LASTEXITCODE), attempt $attempt of 3"
@@ -263,16 +263,16 @@ jobs:
         include:
           - name: macos-arm64
             runner: macos-latest
-            frameworks: net10.0
+            frameworks: net11.0
           - name: macos-x64
             runner: macos-26-intel
-            frameworks: net10.0
+            frameworks: net11.0
           - name: windows-x64
             runner: windows-latest
-            frameworks: net10.0 windows
+            frameworks: net11.0 windows
           - name: linux-x64
             runner: ubuntu-latest
-            frameworks: net10.0
+            frameworks: net11.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -304,8 +304,8 @@ jobs:
               --report-xunit-trx --results-directory "$out/results" || failed=1
           }
           for f in $FRAMEWORKS; do
-            core=net10.0 desktop=net10.0
-            [ "$f" = windows ] && core=net10.0-windows desktop=net10.0-windows10.0.26100.0
+            core=net11.0 desktop=net11.0
+            [ "$f" = windows ] && core=net11.0-windows desktop=net11.0-windows10.0.26100.0
             out="$GITHUB_WORKSPACE/ui-tests/$desktop"
             render="$out/render"
             mkdir -p "$render"

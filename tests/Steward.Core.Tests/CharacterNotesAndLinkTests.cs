@@ -38,7 +38,7 @@ public sealed class CharacterNotesAndLinkTests
     private static JsonElement Record(SavedVariablesSnapshot snapshot, string key)
     {
         var entry = CharacterSyncMapping.ToEntry(Hoobi, snapshot.Professions, snapshot.Gear, snapshot.Forwarded);
-        return JsonDocument.Parse(JsonSerializer.Serialize(entry, CompanionJsonContext.Default.CharacterSyncEntry)).RootElement.GetProperty(key);
+        return JsonElement.Parse(JsonSerializer.Serialize(entry, CompanionJsonContext.Default.CharacterSyncEntry)).GetProperty(key);
     }
 
     private static string Fingerprint(SavedVariablesSnapshot snapshot) =>

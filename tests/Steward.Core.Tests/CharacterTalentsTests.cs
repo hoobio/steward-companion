@@ -35,7 +35,7 @@ public sealed class CharacterTalentsTests
     private static JsonElement EntryJson(SavedVariablesSnapshot snapshot)
     {
         var entry = CharacterSyncMapping.ToEntry(Hoobi, snapshot.Professions, snapshot.Gear, snapshot.Forwarded);
-        return JsonDocument.Parse(JsonSerializer.Serialize(entry, CompanionJsonContext.Default.CharacterSyncEntry)).RootElement;
+        return JsonElement.Parse(JsonSerializer.Serialize(entry, CompanionJsonContext.Default.CharacterSyncEntry));
     }
 
     [Fact]
