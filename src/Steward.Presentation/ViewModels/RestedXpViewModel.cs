@@ -860,7 +860,8 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         try
         {
             var sync = _service.SyncAsync(card.Install, card.SelectedProducts, CancellationToken.None, force);
-            if (await Task.WhenAny(sync, Task.Delay(DownloadingDelay)).ConfigureAwait(true) != sync)
+            await ((Task)sync).WaitAsync(DownloadingDelay).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            if (!sync.IsCompleted)
             {
                 foreach (var row in rows)
                 {

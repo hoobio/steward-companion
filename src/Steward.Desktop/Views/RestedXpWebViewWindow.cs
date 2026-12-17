@@ -93,7 +93,7 @@ public sealed class RestedXpWebViewWindow : Window
         var right = owner.Screens.All.Count > 0 ? owner.Screens.All.Max(screen => screen.Bounds.Right) : 0;
         window.Position = new PixelPoint(right + 64, 0);
         window.Show();
-        await Task.WhenAny(window._result.Task, window._needsUser.Task, Task.Delay(SilentTimeout)).ConfigureAwait(true);
+        await ((Task)Task.WhenAny(window._result.Task, window._needsUser.Task)).WaitAsync(SilentTimeout).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         return window._result.Task.IsCompleted
             ? await window._result.Task.ConfigureAwait(true)
             : new RestedXpSignInResult(

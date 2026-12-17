@@ -453,7 +453,7 @@ public sealed class AddonSettingsTests : IDisposable
     [Fact]
     public void Check_StoresANumberWhenTheDefaultIsOne()
     {
-        var row = Row("reenableEnemyNameplates") with { Default = System.Text.Json.JsonDocument.Parse("0").RootElement };
+        var row = Row("reenableEnemyNameplates") with { Default = System.Text.Json.JsonElement.Parse("0") };
 
         AddonSettings.Check(row, "12", out var value);
 
