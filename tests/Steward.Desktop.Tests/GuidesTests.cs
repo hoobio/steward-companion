@@ -74,6 +74,7 @@ public sealed class GuidesTests(AvaloniaSession session)
         Assert.NotNull(frame);
         if (Environment.GetEnvironmentVariable("STEWARD_GUIDES_PNG") is { Length: > 0 } directory)
         {
+            Directory.CreateDirectory(directory);
             frame.Save(Path.Combine(directory, "revealed.png"), PngBitmapEncoderOptions.Default);
         }
 
