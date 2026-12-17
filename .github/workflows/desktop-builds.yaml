@@ -67,7 +67,7 @@ jobs:
               -c Release `
               -r win-x64 `
               --self-contained `
-              -f net10.0-windows10.0.26100.0 `
+              -f net11.0-windows10.0.26100.0 `
               -p:PublishSingleFile=true `
               -p:IncludeNativeLibrariesForSelfExtract=true `
               -p:EnableCompressionInSingleFile=true `
@@ -153,7 +153,7 @@ jobs:
         shell: bash
         run: |
           for attempt in 1 2 3; do
-            dotnet publish "$PROJECT_PATH" -c Release -r "linux-$ARCH" --self-contained -f net10.0 \
+            dotnet publish "$PROJECT_PATH" -c Release -r "linux-$ARCH" --self-contained -f net11.0 \
               -p:EnableWindowsTargeting=true -p:GitHubRelease=true \
               "-p:StoreDisplayVersion=$DISPLAY_VERSION" -o publish && break
             echo "dotnet publish failed, attempt $attempt of 3"
@@ -272,7 +272,7 @@ jobs:
         shell: bash
         run: |
           for attempt in 1 2 3; do
-            dotnet publish "$PROJECT_PATH" -c Release -r "osx-$ARCH" --self-contained -f net10.0 \
+            dotnet publish "$PROJECT_PATH" -c Release -r "osx-$ARCH" --self-contained -f net11.0 \
               -p:EnableWindowsTargeting=true -p:GitHubRelease=true \
               "-p:StoreDisplayVersion=$DISPLAY_VERSION" -o publish && break
             echo "dotnet publish failed, attempt $attempt of 3"

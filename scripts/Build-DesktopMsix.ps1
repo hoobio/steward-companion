@@ -83,7 +83,7 @@ New-Item -ItemType Directory -Path $layout, (Join-Path $priRoot 'Assets') -Force
 $publishArgs = @(
     'publish', $projectPath,
     '-c', 'Release',
-    '-f', 'net10.0-windows10.0.26100.0',
+    '-f', 'net11.0-windows10.0.26100.0',
     '-r', 'win-x64',
     '--self-contained',
     '-p:PublishSingleFile=false',

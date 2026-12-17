@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFrameworks>net10.0;net10.0-windows10.0.26100.0</TargetFrameworks>
+    <TargetFrameworks>net11.0;net11.0-windows10.0.26100.0</TargetFrameworks>
     <RootNamespace>Steward.Desktop</RootNamespace>
     <SelfContained>true</SelfContained>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
@@ -55,7 +55,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.12" />
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
