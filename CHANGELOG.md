@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.1](https://github.com/hoobio/steward-companion/compare/v0.37.0...v0.37.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* 🐛 repair two UI tests that fail on the preview's Windows and macOS runs ([#102](https://github.com/hoobio/steward-companion/issues/102)) ([f0c35e5](https://github.com/hoobio/steward-companion/commit/f0c35e5d31b90a047c0786eff9935f82148b2338))
+
 ## [0.37.0](https://github.com/hoobio/steward-companion/compare/v0.36.1...v0.37.0) (2026-12-11)
 
 
