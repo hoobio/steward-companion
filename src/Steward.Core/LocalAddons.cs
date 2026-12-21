@@ -98,10 +98,20 @@ public static class LocalAddons
     }
 
     // The client takes both separators: QuestieTrace ships only QuestieTrace-Camelot.toc.
-    public static List<string> FlavourTocs(string folderPath, string folderName) =>
-        [.. Directory.EnumerateFiles(folderPath, folderName + "_*.toc")
-            .Concat(Directory.EnumerateFiles(folderPath, folderName + "-*.toc"))
-            .OrderBy(Path.GetFileName, StringComparer.Ordinal)];
+    public static List<string> FlavourTocs(string folderPath, string folderName)
+    {
+        try
+        {
+            return [.. Directory.EnumerateFiles(folderPath, folderName + "_*.toc")
+                .Concat(Directory.EnumerateFiles(folderPath, folderName + "-*.toc"))
+                .OrderBy(Path.GetFileName, StringComparer.Ordinal)];
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Directory.Exists is true for a dangling junction, and a folder can vanish mid-scan
+            return [];
+        }
+    }
 
     public static string? TopLevelToc(string folderPath, string folderName, int? clientInterface = null)
     {

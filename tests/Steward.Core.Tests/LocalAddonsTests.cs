@@ -186,6 +186,10 @@ public sealed class LocalAddonsTests : IDisposable
     }
 
     [Fact]
+    public void FlavourTocs_FolderThatIsNotThere_IsEmpty() =>
+        Assert.Empty(LocalAddons.FlavourTocs(Path.Combine(_addOnsPath, "LittleWigs_WrathOfTheLichKing"), "LittleWigs_WrathOfTheLichKing"));
+
+    [Fact]
     public void TopLevelToc_FlavourOnlyFolder_PicksItWhenMatching()
     {
         WriteAddon("QuestieDB", "## Interface: 16001\n", "QuestieDB_Forever.toc");

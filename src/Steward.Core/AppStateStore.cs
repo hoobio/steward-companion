@@ -47,7 +47,7 @@ public sealed class AppStateStore
                 _cachedStamp = stamp;
             }
 
-            return Normalise(_cached);
+            return Normalise(_cached, resolveFolders: false);
         }
     }
 
@@ -201,7 +201,7 @@ public sealed class AppStateStore
         };
     }
 
-    private static AppState Normalise(AppState state) => state with
+    private static AppState Normalise(AppState state, bool resolveFolders = true) => state with
     {
         Channels = new Dictionary<string, string>(state.Channels ?? [], StringComparer.OrdinalIgnoreCase),
         Installs = new Dictionary<string, InstalledAddonRecord>(state.Installs ?? [], StringComparer.OrdinalIgnoreCase),
@@ -228,8 +228,10 @@ public sealed class AppStateStore
         DismissedBanners = new Dictionary<string, int>(state.DismissedBanners ?? [], StringComparer.Ordinal),
         ProviderAddons = (state.ProviderAddons ?? []).ToDictionary(
             entry => entry.Key,
-            entry => entry.Value.Select(record => CurseForgeAddons.WithPrimaryFolder(
-                record, folder => LocalAddons.IsAddon(Path.Combine(entry.Key, "Interface", "AddOns"), folder))).ToList(),
+            entry => resolveFolders
+                ? entry.Value.Select(record => CurseForgeAddons.WithPrimaryFolder(
+                    record, folder => LocalAddons.IsAddon(Path.Combine(entry.Key, "Interface", "AddOns"), folder))).ToList()
+                : [.. entry.Value],
             StringComparer.OrdinalIgnoreCase),
         MissingSince = new Dictionary<string, DateTimeOffset>(state.MissingSince ?? [], StringComparer.OrdinalIgnoreCase),
         JourneyUploads = new Dictionary<string, JourneyUploadRecord>(state.JourneyUploads ?? [], StringComparer.OrdinalIgnoreCase),
