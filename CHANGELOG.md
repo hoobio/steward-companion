@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.1](https://github.com/hoobio/steward-companion/compare/v0.37.0...v0.37.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* 🐛 A dangling AddOns folder no longer crashes state load, and Load no longer rescans the disk for every cached provider record ([244faae](https://github.com/hoobio/steward-companion/commit/244faae5a797b3e4735a8c33f2e2546119ad4d8a))
+* 🐛 repair two UI tests that fail on the preview's Windows and macOS runs ([#102](https://github.com/hoobio/steward-companion/issues/102)) ([f0c35e5](https://github.com/hoobio/steward-companion/commit/f0c35e5d31b90a047c0786eff9935f82148b2338))
+
 ## [0.37.0](https://github.com/hoobio/steward-companion/compare/v0.36.1...v0.37.0) (2026-12-11)
 
 
