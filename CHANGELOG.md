@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.2](https://github.com/hoobio/steward-companion/compare/v0.37.1...v0.37.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* 🐛 CI builds map source paths to /_/ so crash stack traces no longer show the runner's build paths ([9b5ff83](https://github.com/hoobio/steward-companion/commit/9b5ff83bbe852eb0c702da1f90b326c2908763e7))
+* 🐛 Protected addon files stay exactly as downloaded ([5f38919](https://github.com/hoobio/steward-companion/commit/5f38919b924dd93fcb1368144435e6a49a87311f))
+
 ## [0.37.1](https://github.com/hoobio/steward-companion/compare/v0.37.0...v0.37.1) (2026-12-21)
 
 
