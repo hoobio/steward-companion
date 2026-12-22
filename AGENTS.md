@@ -56,6 +56,8 @@ Tests are fast by rule. The Core suite (about 800 tests) runs in about 2 seconds
 
 With two TFMs, `dotnet test --project` runs one test process per TFM at once, so a test never writes a fixed name under the temp folder without isolation: `tests/Steward.Core.Tests/TempFolderFixture.cs` points `TMP`, `TEMP` and `TMPDIR` at a folder of its own per process, since `AppUpdater.DownloadMsiAsync` writes `Steward-<version>.msi` there. `-f net11.0` runs one TFM. On Linux the Core suite runs with the pinned SDK installed by `dotnet-install.sh --version 10.0.203` and passes in full (1084 tests, 16 Oct 2026), and the Desktop suite runs there under Xvfb (`DISPLAY` set, `-p:EnableWindowsTargeting=true`).
 
+When using wslc you must cap the number of CPU cores, or do not run it at all if not warranted. CPU is shared with the person at this PC and with other sessions. Run container work (a Linux test run, or a deb or rpm install check) only when the change warrants it, one at a time, check `wslc list` first and wait if another is running. Every `wslc run` or `wslc create` carries `--cpus 4`, and containers are stopped when the run ends.
+
 `Microsoft.Win32.Registry` is already in-framework on `net11.0-windows` and compiles on `net11.0`, where it throws off Windows, so every registry call is guarded with `OperatingSystem.IsWindows()`; adding it as an explicit `PackageReference` fails restore with `NU1510`. `WowInstalls.cs` uses `Microsoft.Win32.Registry` directly, and neither `.csproj` in this repo references the package.
 
 CommunityToolkit.Mvvm's field-backed `[ObservableProperty]` triggers diagnostic `MVVMTK0045` in a UI project; the ViewModels here declare partial properties instead (`[ObservableProperty] public partial string? Foo { get; set; }`).
