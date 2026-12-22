@@ -48,8 +48,13 @@ public sealed class CascadeUninstallTests(AvaloniaSession session)
         using var stream = new MemoryStream();
         using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
         {
-            using var writer = new StreamWriter(archive.CreateEntry($"{folder}/{folder}.toc").Open());
-            writer.Write("## Interface: 11507\n## Version: 2.0.0\n");
+            using (var writer = new StreamWriter(archive.CreateEntry($"{folder}/{folder}.toc").Open()))
+            {
+                writer.Write("## Interface: 11507\n## Version: 2.0.0\n");
+            }
+
+            using var theme = new StreamWriter(archive.CreateEntry($"{folder}/Core/Theme.lua").Open());
+            theme.Write("as served\n");
         }
 
         return stream.ToArray();
@@ -93,7 +98,7 @@ public sealed class CascadeUninstallTests(AvaloniaSession session)
             install, "Forever", "Forever", [], (_, _) => [], (_, _) => Task.FromResult<IReadOnlyList<ProviderAddonRecord>>([]), (_, _) => false, (_, _) => { },
             _ => Task.FromResult(true), services.GetRequiredService<AddonUpdater>(), store, (_, _) => Task.FromResult(true),
             () => false, _ => { }, (_, _, _, _) => Task.FromResult(true), _ => { }, _ => { }, (_, _) => Task.CompletedTask, (_, _, _, _, _, _) => Task.CompletedTask,
-            () => null, services.GetRequiredService<AvaloniaPlatform>(), NullLogger.Instance);
+            services.GetRequiredService<AvaloniaPlatform>(), NullLogger.Instance);
         viewModel.ConfirmCascadeUninstall = (_, _, _, _) => Task.FromResult(true);
         viewModel.AddonsUninstalled = main.ShowUninstallUndo;
         viewModel.SyncAddons(Catalogue);
@@ -124,6 +129,7 @@ public sealed class CascadeUninstallTests(AvaloniaSession session)
         var state = store.Load();
         Assert.All(Channels, pair => Assert.Equal(("2.0.0", pair.Value), (state.Installs[AppStateStore.Key(install.FlavourPath, pair.Key)].Version, state.Installs[AppStateStore.Key(install.FlavourPath, pair.Key)].Channel)));
         Assert.All(Channels.Keys, id => Assert.True(File.Exists(Path.Combine(install.AddOnsPath, Catalogue.Single(addon => addon.Id == id).FolderName, Catalogue.Single(addon => addon.Id == id).FolderName + ".toc")), id));
+        Assert.All(Channels.Keys, id => Assert.Equal("as served\n", File.ReadAllText(Path.Combine(install.AddOnsPath, Catalogue.Single(addon => addon.Id == id).FolderName, "Core", "Theme.lua"))));
         Assert.Equal("1.0.0", viewModel.AddonRows.Single(row => row.AddonId == "hoobiscripts-actionbars").InstalledVersion);
     });
 
@@ -148,7 +154,7 @@ public sealed class CascadeUninstallTests(AvaloniaSession session)
             install, "Forever", "Forever", [], (_, _) => [], (_, _) => Task.FromResult<IReadOnlyList<ProviderAddonRecord>>([]), (_, _) => false, (_, _) => { },
             _ => Task.FromResult(true), services.GetRequiredService<AddonUpdater>(), services.GetRequiredService<AppStateStore>(), (_, _) => Task.FromResult(true),
             () => false, _ => { }, (_, _, _, _) => Task.FromResult(true), _ => { }, _ => { }, (_, _) => Task.CompletedTask, (_, _, _, _, _, _) => Task.CompletedTask,
-            () => null, services.GetRequiredService<AvaloniaPlatform>(), NullLogger.Instance);
+            services.GetRequiredService<AvaloniaPlatform>(), NullLogger.Instance);
         IReadOnlyList<AddonRowViewModel>? removed = null;
         viewModel.ConfirmCascadeUninstall = window.ViewModel.ConfirmCascadeUninstallAsync;
         viewModel.AddonsUninstalled = (_, rows) => removed = rows;

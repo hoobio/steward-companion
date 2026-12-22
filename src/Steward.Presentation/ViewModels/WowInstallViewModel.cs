@@ -44,7 +44,6 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
     private readonly Func<string, string, string, bool, Task<bool>> _confirmUninstall;
     private readonly Func<string, WowInstall, Task> _afterStewardInstalled;
     private readonly Func<WowInstallViewModel, ManagedAddon, string, AddonRelease, Action<string>, IProgress<double>, Task> _installRequirements;
-    private readonly Func<string?> _themeId;
     private readonly ILogger _logger;
 
     private readonly IUiPlatform _platform;
@@ -74,12 +73,10 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
         Action<WowInstallViewModel> clientExited,
         Func<string, WowInstall, Task> afterStewardInstalled,
         Func<WowInstallViewModel, ManagedAddon, string, AddonRelease, Action<string>, IProgress<double>, Task> installRequirements,
-        Func<string?> themeId,
         IUiPlatform platform,
         ILogger logger)
     {
         _platform = platform;
-        _themeId = themeId;
         ArgumentNullException.ThrowIfNull(install);
         ArgumentNullException.ThrowIfNull(addons);
 
@@ -612,7 +609,6 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             _afterStewardInstalled,
             CurseForgeAddons.IsRecorded(addon) || TukUiAddons.IsRecorded(addon) ? () => _unmanageProviderAddon(this, addon.Id) : null,
             (dependant, channel, release, status, progress) => _installRequirements(this, dependant, channel, release, status, progress),
-            _themeId,
             () => _excludedFolders(this, addon.Id),
             row => OpenAddonSettings?.Invoke(row),
             _platform,

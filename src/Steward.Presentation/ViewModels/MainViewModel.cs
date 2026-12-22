@@ -3018,7 +3018,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 ? RestedXp.RewriteAfterInstallAsync(wowInstall)
                 : AfterStewardInstalled?.Invoke(wowInstall) ?? Task.CompletedTask,
             InstallRequirementsAsync,
-            () => _userId,
             _platform,
             _logger)
         {
@@ -3257,10 +3256,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (previousUserId != _userId)
             {
                 _addonUpdater.ManifestCache.Clear();
-                foreach (var row in Installs.SelectMany(install => install.AddonRows).Where(row => !row.IsBusy))
-                {
-                    row.WriteThemeFile();
-                }
             }
 
             AvatarUri = !IsScreenshot && Uri.TryCreate(me.User.AvatarUrl, UriKind.Absolute, out var avatar) ? avatar : null;

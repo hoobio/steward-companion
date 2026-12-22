@@ -106,7 +106,7 @@ public sealed class ShellTests(AvaloniaSession session)
             install, "Forever", label, [], (_, _) => [], (_, _) => Task.FromResult<IReadOnlyList<ProviderAddonRecord>>([]), (_, _) => false, (_, _) => { },
             _ => Task.FromResult(true), services.GetRequiredService<AddonUpdater>(), services.GetRequiredService<AppStateStore>(), (_, _) => Task.FromResult(true),
             () => false, _ => { }, (_, _, _, _) => Task.FromResult(true), _ => { }, _ => { }, (_, _) => Task.CompletedTask, (_, _, _, _, _, _) => Task.CompletedTask,
-            () => null, services.GetRequiredService<AvaloniaPlatform>(), NullLogger.Instance);
+            services.GetRequiredService<AvaloniaPlatform>(), NullLogger.Instance);
     }
 
     [Fact]

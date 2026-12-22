@@ -218,7 +218,6 @@ public sealed class DialogsATests(AvaloniaSession session)
             _ => { },
             (_, _) => Task.CompletedTask,
             (_, _, _, _, _, _) => Task.CompletedTask,
-            () => null,
             services.GetRequiredService<AvaloniaPlatform>(),
             NullLogger.Instance);
     }

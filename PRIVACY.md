@@ -46,10 +46,9 @@ The Steward API answers with your guild's roster, members, professions and banne
 
 Steward writes only into `Interface\AddOns`, never into `WTF`, except for two things you ask for: the optional beta-to-live copy, which copies your own files from the beta install to the live install, and an addon settings import (below), which changes the HoobiScripts saved variables you confirm while the game is closed.
 
-- Addon files it installs and updates.
+- Addon files it installs and updates. Each copy of a protected addon is issued to your Steward account: if someone shares it, the copy shows who downloaded it.
 - `Steward\StewardSync.lua` and avatar images, so the Steward addon can show your guild's data.
 - `StewardGuides\Guides.lua`, the RestedXP guides you bought.
-- `Core\Theme.lua` in protected addons, holding your Discord user id. If someone shares a copy of a protected addon, this id shows who downloaded it. The addon's notice in the app says this too.
 - `StewardIcon.tga` and an icon line in the addon's TOC file, for addons that have no in-game icon.
 
 ## Addon settings and plans

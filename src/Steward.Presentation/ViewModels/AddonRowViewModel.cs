@@ -138,7 +138,6 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
     private readonly Func<string, WowInstall, Task> _afterStewardInstalled;
     private readonly Action? _unmanage;
     private readonly Func<ManagedAddon, string, AddonRelease, Action<string>, IProgress<double>, Task> _installRequirements;
-    private readonly Func<string?> _themeId;
     private readonly Func<IReadOnlyList<string>> _foreignFolders;
     private readonly Action<AddonRowViewModel> _openSettings;
     private readonly IUiPlatform _platform;
@@ -165,7 +164,6 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         Func<string, WowInstall, Task> afterStewardInstalled,
         Action? unmanage,
         Func<ManagedAddon, string, AddonRelease, Action<string>, IProgress<double>, Task> installRequirements,
-        Func<string?> themeId,
         Func<IReadOnlyList<string>> foreignFolders,
         Action<AddonRowViewModel> openSettings,
         IUiPlatform platform,
@@ -174,7 +172,6 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         _openSettings = openSettings;
         _platform = platform;
         _logger = logger;
-        _themeId = themeId;
         _foreignFolders = foreignFolders;
         _unmanage = unmanage;
         _installRequirements = installRequirements;
@@ -832,7 +829,6 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
             _stateStore.Save(state);
             IsOffered = IsSubAddon;
             await InGameIcon.EnsureAsync(_platform, _updater, _install.AddOnsPath, _addon, _logger).ConfigureAwait(true);
-            WriteThemeFile();
 
             RefreshInstalledVersion();
 
@@ -851,26 +847,6 @@ public sealed partial class AddonRowViewModel : ObservableObject, IAddonTableRow
         finally
         {
             IsBusy = false;
-        }
-    }
-
-    public void WriteThemeFile()
-    {
-        if (!AddonThemeFile.AppliesTo(_addon) || _themeId() is not { Length: > 0 } themeId)
-        {
-            return;
-        }
-
-        foreach (var folder in OwnFolders())
-        {
-            try
-            {
-                AddonThemeFile.Write(_install.AddOnsPath, folder, themeId);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
-                _logger.Warn(ex, $"Could not write the theme file for {folder}");
-            }
         }
     }
 
