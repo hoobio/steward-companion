@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.3](https://github.com/hoobio/steward-companion/compare/v0.37.2...v0.37.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* 🐛 Steward stays responsive while many addons update ([e63412c](https://github.com/hoobio/steward-companion/commit/e63412ccf40d68634892c19a413dbb77871c4d88))
+
 ## [0.37.2](https://github.com/hoobio/steward-companion/compare/v0.37.1...v0.37.2) (2026-12-22)
 
 
