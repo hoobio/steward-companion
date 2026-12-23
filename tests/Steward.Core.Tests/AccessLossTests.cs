@@ -343,7 +343,7 @@ public sealed class AccessLossTests : IDisposable
         MakeAddon("steward");
         var state = StateWith();
         state.Installs[AppStateStore.Key(Flavour, "hoobiscripts")] = new InstalledAddonRecord("1.0.0", "release", "abc", Folders: ["HoobiScripts", "Shared"]);
-        state.Installs[AppStateStore.Key(Flavour, "steward")] = new InstalledAddonRecord("1.0.0", "release", "abc", Folders: ["steward", "shared"]);
+        state.Installs[AppStateStore.Key(Flavour, "steward")] = new InstalledAddonRecord("1.0.0", "release", "abc", Folders: ["steward", bothLost ? "Shared" : "shared"]);
         IReadOnlyList<ManagedAddon> lost = bothLost ? [Addon("hoobiscripts", "Protected"), Addon("steward")] : [Addon("hoobiscripts", "Protected")];
         state = state with { LostAccess = AccessLoss.Revoke(state, lost, Now) };
 
