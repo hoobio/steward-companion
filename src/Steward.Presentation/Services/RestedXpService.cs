@@ -98,7 +98,7 @@ public sealed class RestedXpService : IDisposable
             RestoreBattleTag();
             if (!HasSignedInBefore)
             {
-                _stateStore.Save(_stateStore.Load() with { RestedXpSignedInBefore = true });
+                _stateStore.Update(state => state with { RestedXpSignedInBefore = true });
             }
         }
 
@@ -145,7 +145,7 @@ public sealed class RestedXpService : IDisposable
             encrypted = Convert.ToBase64String(blob);
         }
 
-        _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpCredentials = encrypted });
+        _stateStore.Update(state => state with { EncryptedRestedXpCredentials = encrypted });
     }
 
     private void RestoreBattleTag()
@@ -176,9 +176,9 @@ public sealed class RestedXpService : IDisposable
 
     public void SignOut()
     {
-        _ = DeleteRemoteSessionAsync();
+        DeleteRemoteSessionAsync().LogFailures(_logger, "RestedXP session delete");
         ClearLocal();
-        _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpCredentials = null, RestedXpSignedInBefore = false, RestedXpSignedInAt = null });
+        _stateStore.Update(state => state with { EncryptedRestedXpCredentials = null, RestedXpSignedInBefore = false, RestedXpSignedInAt = null });
     }
 
     private async Task DeleteRemoteSessionAsync()
@@ -202,7 +202,7 @@ public sealed class RestedXpService : IDisposable
         ProductImages = new Dictionary<string, Uri>();
         HasCatalogue = false;
         _lastFailure.Clear();
-        _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpSession = null });
+        _stateStore.Update(state => state with { EncryptedRestedXpSession = null });
     }
 
     public async Task<string?> AcquireAccessTokenAsync(CancellationToken cancellationToken)
@@ -270,9 +270,8 @@ public sealed class RestedXpService : IDisposable
             && _stateStore.Load().RestedXpForcedGuides.GetValueOrDefault(install.FlavourPath)?.Contains(productName, StringComparer.Ordinal) == true;
     }
 
-    public void SetForced(string flavourPath, string productName, bool forced)
+    public void SetForced(string flavourPath, string productName, bool forced) => _stateStore.Update(state =>
     {
-        var state = _stateStore.Load();
         var products = state.RestedXpForcedGuides.GetValueOrDefault(flavourPath) ?? [];
         products.RemoveAll(product => string.Equals(product, productName, StringComparison.Ordinal));
         if (forced)
@@ -281,8 +280,8 @@ public sealed class RestedXpService : IDisposable
         }
 
         state.RestedXpForcedGuides[flavourPath] = products;
-        _stateStore.Save(state);
-    }
+        return state;
+    });
 
     private static readonly Dictionary<string, string[]> ClientOverrides = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -311,12 +310,11 @@ public sealed class RestedXpService : IDisposable
             : [.. Products.Where(product => IsAllowed(install, product))];
     }
 
-    public void SetGuideChoices(string flavourPath, IReadOnlyList<string> products)
+    public void SetGuideChoices(string flavourPath, IReadOnlyList<string> products) => _stateStore.Update(state =>
     {
-        var state = _stateStore.Load();
         state.RestedXpGuideChoices[flavourPath] = [.. products];
-        _stateStore.Save(state);
-    }
+        return state;
+    });
 
     public async Task<IReadOnlyDictionary<string, GuideSyncResult>> SyncAsync(
         WowInstall install, IReadOnlyList<string> products, CancellationToken cancellationToken, bool force = false)
@@ -353,7 +351,7 @@ public sealed class RestedXpService : IDisposable
             }
 
             var updatedAt = DateTimeOffset.FromUnixTimeMilliseconds(serverTimestamp);
-            var (guide, tag) = ReadCached(productName, serverTimestamp);
+            var (guide, tag) = await Task.Run(() => ReadCached(productName, serverTimestamp), cancellationToken).ConfigureAwait(true);
             if (guide is null)
             {
                 var (downloaded, downloadedTag, error) = await FetchAsync(productName, serverTimestamp, cancellationToken).ConfigureAwait(true);
@@ -378,11 +376,11 @@ public sealed class RestedXpService : IDisposable
         }
 
         var writtenAt = DateTimeOffset.Now;
-        var generation = writtenAt.ToUnixTimeMilliseconds();
+        long generation;
         StewardGuidesWriteResult writeResult;
         try
         {
-            writeResult = StewardGuidesAddon.Write(install.AddOnsPath, strings, generation, force);
+            writeResult = await Task.Run(() => StewardGuidesAddon.Write(install.AddOnsPath, strings, writtenAt.ToUnixTimeMilliseconds(), force), CancellationToken.None).ConfigureAwait(true);
             generation = writeResult.Generation;
             var descriptor = writeResult.Outcome switch
             {
@@ -415,19 +413,27 @@ public sealed class RestedXpService : IDisposable
             return results;
         }
 
-        var state = _stateStore.Load();
-        foreach (var staleKey in state.RestedXpGuides.Keys
-            .Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+        _stateStore.Update(state =>
         {
-            state.RestedXpGuides.Remove(staleKey);
-        }
+            foreach (var staleKey in state.RestedXpGuides.Keys
+                .Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                state.RestedXpGuides.Remove(staleKey);
+            }
 
-        state.RestedXpGuidesGeneration[install.FlavourPath] = generation;
+            state.RestedXpGuidesGeneration[install.FlavourPath] = generation;
+            foreach (var (productName, _, _, _) in strings)
+            {
+                state.RestedXpGuides[AppStateStore.Key(install.FlavourPath, productName)] =
+                    new RestedXpGuideRecord(serverTimestamps[productName], writtenAt);
+            }
+
+            return state;
+        });
+
         foreach (var (productName, _, _, _) in strings)
         {
             var serverTimestamp = serverTimestamps[productName];
-            state.RestedXpGuides[AppStateStore.Key(install.FlavourPath, productName)] =
-                new RestedXpGuideRecord(serverTimestamp, writtenAt);
             results[productName] = writeResult.Outcome switch
             {
                 StewardGuidesWriteOutcome.Written => new GuideSyncResult(
@@ -438,7 +444,6 @@ public sealed class RestedXpService : IDisposable
             };
         }
 
-        _stateStore.Save(state);
         return results;
     }
 
@@ -462,7 +467,7 @@ public sealed class RestedXpService : IDisposable
         var current = StewardGuidesSavedVariables.Read(install.FlavourPath)
             .Where(file => file.Generation == generation)
             .ToList();
-        var rejected = new List<string>();
+        var rejected = new Dictionary<string, RestedXpGuideRecord>(StringComparer.OrdinalIgnoreCase);
         foreach (var productName in products)
         {
             var key = AppStateStore.Key(install.FlavourPath, productName);
@@ -481,7 +486,7 @@ public sealed class RestedXpService : IDisposable
             else if (current.Select(file => file.Status.GetValueOrDefault(hash)).FirstOrDefault(text => text is not null) is { } status)
             {
                 results[productName] = new GuideSyncResult(GuideSyncOutcome.Rejected, updatedAt, status);
-                rejected.Add(key);
+                rejected[key] = record;
             }
             else if (current.Count > 0)
             {
@@ -495,12 +500,15 @@ public sealed class RestedXpService : IDisposable
 
         if (rejected.Count > 0)
         {
-            foreach (var key in rejected)
+            _stateStore.Update(latest =>
             {
-                state.RestedXpGuides.Remove(key);
-            }
+                foreach (var (key, record) in rejected.Where(entry => latest.RestedXpGuides.GetValueOrDefault(entry.Key) == entry.Value))
+                {
+                    latest.RestedXpGuides.Remove(key);
+                }
 
-            _stateStore.Save(state);
+                return latest;
+            });
         }
 
         return results;
@@ -532,7 +540,7 @@ public sealed class RestedXpService : IDisposable
                 return (null, null, "RestedXP has no BattleTag on your account, so the guide cannot be bound to you. Add one at account.restedxp.com, then Refresh.");
             }
 
-            Cache(productName, timestamp, downloaded);
+            await Task.Run(() => Cache(productName, timestamp, downloaded), CancellationToken.None).ConfigureAwait(true);
             return (downloaded.Guide, downloaded.BnetTag, null);
         }
         catch (RestedXpSessionExpiredException)
@@ -551,7 +559,7 @@ public sealed class RestedXpService : IDisposable
     private void Store(string username)
     {
         Session = new RestedXpSession(username);
-        _stateStore.Save(_stateStore.Load() with { RestedXpSignedInBefore = true, RestedXpSignedInAt = DateTimeOffset.UtcNow });
+        _stateStore.Update(state => state with { RestedXpSignedInBefore = true, RestedXpSignedInAt = DateTimeOffset.UtcNow });
 
         var json = JsonSerializer.Serialize(Session, CompanionJsonContext.Default.RestedXpSession);
         if (SecretProtection.Protect(Encoding.UTF8.GetBytes(json), _logger) is not { } blob)
@@ -560,7 +568,7 @@ public sealed class RestedXpService : IDisposable
             return;
         }
 
-        _stateStore.Save(_stateStore.Load() with { EncryptedRestedXpSession = Convert.ToBase64String(blob) });
+        _stateStore.Update(state => state with { EncryptedRestedXpSession = Convert.ToBase64String(blob) });
     }
 
     private string CachePath(string productName, string extension)

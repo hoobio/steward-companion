@@ -49,11 +49,12 @@ public static class GeneratedAddonIcon
             throw new InvalidOperationException($"refusing to write a path containing a WTF segment: {folderRoot}");
         }
 
-        lock (AddonUpdater.AddOnsWriteLock)
+        var retry = FileRetry.Short();
+        lock (AddOnsFolder.WriteLock(addOnsPath))
         {
             if (plan.WriteTexture)
             {
-                WriteAtomic(Path.Combine(folderRoot, FileName), texture ?? throw new ArgumentNullException(nameof(texture)));
+                retry.Replace(Path.Combine(folderRoot, FileName), texture ?? throw new ArgumentNullException(nameof(texture)));
             }
 
             var directive = $"## IconTexture: {TexturePath(folderName)}";
@@ -65,7 +66,7 @@ public static class GeneratedAddonIcon
                     throw new InvalidOperationException($"refusing to edit a TOC outside {folderRoot}: {target}");
                 }
 
-                WriteAtomic(target, InsertDirective(File.ReadAllBytes(target), directive));
+                retry.Replace(target,InsertDirective(File.ReadAllBytes(target), directive));
             }
         }
     }
@@ -95,12 +96,5 @@ public static class GeneratedAddonIcon
         return terminated
             ? [.. toc.AsSpan(0, insertAt), .. line, .. newline, .. toc.AsSpan(insertAt)]
             : [.. toc, .. newline, .. line];
-    }
-
-    private static void WriteAtomic(string target, byte[] contents)
-    {
-        var tempPath = target + ".tmp";
-        File.WriteAllBytes(tempPath, contents);
-        File.Move(tempPath, target, overwrite: true);
     }
 }

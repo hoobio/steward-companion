@@ -1,3 +1,4 @@
+using Steward.App.Services;
 using Steward.Core;
 using Steward.Core.Diagnostics;
 
@@ -11,6 +12,7 @@ public sealed partial class MainViewModel
     private readonly HashSet<int> _retiredWaits = [];
     private readonly HashSet<string> _retiredDeferred = new(StringComparer.OrdinalIgnoreCase);
     private string? _retiredShown;
+    private int _retiredLookup;
 
     internal Func<string, string, Task> RecycleAddonFolder { get; set; } = AddonRecycler.RecycleAsync;
 
@@ -24,25 +26,34 @@ public sealed partial class MainViewModel
         var declines = RetiredAddons.PruneDeclines(state.DeclinedRetiredAddons ?? [], listed);
         if (!(state.RetiredAddons ?? []).SequenceEqual(listed ?? []) || declines.Count != (state.DeclinedRetiredAddons?.Count ?? 0))
         {
-            _stateStore.Save(state with { RetiredAddons = listed, DeclinedRetiredAddons = declines });
+            _stateStore.Update(current => current with { RetiredAddons = listed, DeclinedRetiredAddons = declines });
         }
     }
 
-    private List<RetiredFolder> FindRetiredAddons() =>
-    [
-        .. RetiredAddons.Find(
-            _stateStore.Load(),
-            Installs.Where(install => !install.Install.IsMissing).Select(install => new RetiredInstall(
-                install.FlavourPath,
-                [
-                    .. ExcludedFoldersForOthers(install, string.Empty),
-                    .. _addons.Concat(_addonCatalogue ?? []).SelectMany(addon => (addon.Folders ?? []).Append(addon.FolderName)),
-                ]))),
-    ];
-
-    private void ShowRetiredAddons()
+    private Task<IReadOnlyList<RetiredFolder>> FindRetiredAddonsAsync()
     {
-        var found = FindRetiredAddons().Where(entry => !_retiredDeferred.Contains(RetiredAddons.DeclineKey(entry))).ToList();
+        var state = _stateStore.Load();
+        var installs = Installs.Where(install => !install.Install.IsMissing).Select(install => new RetiredInstall(
+            install.FlavourPath,
+            [
+                .. ExcludedFoldersForOthers(install, string.Empty),
+                .. _addons.Concat(_addonCatalogue ?? []).SelectMany(addon => (addon.Folders ?? []).Append(addon.FolderName)),
+            ])).ToList();
+        return Task.Run(() => RetiredAddons.Find(state, installs));
+    }
+
+    private void ShowRetiredAddons() => ShowRetiredAddonsAsync().LogFailures(_logger, "Looking for retired addons");
+
+    private async Task ShowRetiredAddonsAsync()
+    {
+        var lookup = ++_retiredLookup;
+        var installed = await FindRetiredAddonsAsync().ConfigureAwait(true);
+        if (lookup != _retiredLookup)
+        {
+            return;
+        }
+
+        var found = installed.Where(entry => !_retiredDeferred.Contains(RetiredAddons.DeclineKey(entry))).ToList();
         var shown = string.Join("\n", found.Select(RetiredAddons.DeclineKey));
         if (shown == _retiredShown)
         {
@@ -50,10 +61,14 @@ public sealed partial class MainViewModel
         }
 
         _retiredShown = shown;
-        _localBanners.RemoveAll(banner => banner.Id == RetiredBannerId);
+        var removed = _localBanners.RemoveAll(banner => banner.Id == RetiredBannerId);
         if (found.Count == 0)
         {
-            RefreshBanners();
+            if (removed > 0)
+            {
+                RefreshBanners();
+            }
+
             return;
         }
 
@@ -62,11 +77,10 @@ public sealed partial class MainViewModel
             RetiredAddons.Prompt(found, InstallLabel),
             RetiredBannerId,
             "Uninstall",
-            () => _ = UninstallRetiredAddonsAsync(keys),
+            () => UninstallRetiredAddonsAsync(keys).LogFailures(_logger, "Uninstalling retired addons"),
             () =>
             {
-                var state = _stateStore.Load();
-                _stateStore.Save(state with { DeclinedRetiredAddons = [.. (state.DeclinedRetiredAddons ?? []).Union(keys, StringComparer.OrdinalIgnoreCase)] });
+                _stateStore.Update(state => state with { DeclinedRetiredAddons = [.. (state.DeclinedRetiredAddons ?? []).Union(keys, StringComparer.OrdinalIgnoreCase)] });
                 _retiredShown = null;
             },
             RetiredAddons.Reasons(found));
@@ -79,7 +93,7 @@ public sealed partial class MainViewModel
         var running = new List<WowClientProcess>();
         var errors = new List<(RetiredFolder Entry, Exception Error)>();
         var (removed, deferred) = await RetiredAddons.RemoveAsync(
-            [.. FindRetiredAddons().Where(entry => keys.Contains(RetiredAddons.DeclineKey(entry)))],
+            [.. (await FindRetiredAddonsAsync().ConfigureAwait(true)).Where(entry => keys.Contains(RetiredAddons.DeclineKey(entry)))],
             flavourPath =>
             {
                 if (WowClient.Find(flavourPath, WowClient.Snapshot()) is { } client)
@@ -125,12 +139,12 @@ public sealed partial class MainViewModel
         {
             if (_retiredWaits.Add(client.ProcessId))
             {
-                _ = UninstallRetiredAfterExitAsync(client.ProcessId);
+                UninstallRetiredAfterExitAsync(client.ProcessId).LogFailures(_logger, "Uninstalling retired addons after the game closed");
             }
         }
 
         _retiredShown = null;
-        ShowRetiredAddons();
+        await ShowRetiredAddonsAsync().ConfigureAwait(true);
     }
 
     private async Task UninstallRetiredAfterExitAsync(int processId)

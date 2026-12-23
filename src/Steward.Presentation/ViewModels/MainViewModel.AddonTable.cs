@@ -165,7 +165,7 @@ public sealed partial class MainViewModel
 
         if (value is not null)
         {
-            _stateStore.Save(_stateStore.Load() with { SelectedInstall = value.FlavourPath });
+            _stateStore.Update(state => state with { SelectedInstall = value.FlavourPath });
         }
 
         _sortSnapshot.Clear();
@@ -203,7 +203,7 @@ public sealed partial class MainViewModel
         if (ForeverLaunch.MoveFromBeta(Installs.Select(install => install.Install), SelectedInstall?.Install, DateOnly.FromDateTime(DateTime.Now), state.ForeverSelectionMoved) is { } live)
         {
             SelectedInstall = Installs.First(install => install.Install == live);
-            _stateStore.Save(_stateStore.Load() with { ForeverSelectionMoved = true });
+            _stateStore.Update(current => current with { ForeverSelectionMoved = true });
         }
     }
 
@@ -421,7 +421,7 @@ public sealed partial class MainViewModel
         && await show(
             $"Uninstall {name}?",
             recycle
-                ? $"This removes {folders} from {installLabel}'s AddOns folder. Removed folders are moved to {AddonRecycler.Destination}."
+                ? $"This removes {folders} from {installLabel}'s AddOns folder. Each folder is moved to {AddonRecycler.Destination}. For a linked folder, only the link is removed."
                 : $"This deletes {folders} from {installLabel}'s AddOns folder.",
             "Uninstall").ConfigureAwait(true);
 
@@ -438,7 +438,7 @@ public sealed partial class MainViewModel
             $"Uninstalled {AddonRowViewModel.Names(removed)} from {install.Label}.",
             UninstallUndoBannerId,
             "Undo",
-            () => _ = UndoUninstallAsync(removed));
+            () => UndoUninstallAsync(removed).LogFailures(_logger, "Undoing an uninstall"));
     }
 
     private async Task UndoUninstallAsync(IReadOnlyList<AddonRowViewModel> removed)
@@ -453,14 +453,19 @@ public sealed partial class MainViewModel
         RecomputeSummary();
     }
 
-    private IReadOnlyList<WowInstall> DiscoverInstalls(AppState state) =>
-    [
-        .. DiscoverWowInstalls(_supportedProducts, state.InstallProducts),
-        .. state.AddedInstalls
-            .Select(path => WowInstalls.FromFlavourPath(path, _supportedProducts, state.InstallProducts)
-                ?? (_missingInstalls.Contains(path) ? WowInstalls.MissingFromPath(path, _supportedProducts, state.InstallProducts) : null))
-            .OfType<WowInstall>(),
-    ];
+    private Task<IReadOnlyList<WowInstall>> DiscoverInstallsAsync(AppState state)
+    {
+        var products = _supportedProducts;
+        var missing = _missingInstalls;
+        return Task.Run<IReadOnlyList<WowInstall>>(() =>
+        [
+            .. DiscoverWowInstalls(products, state.InstallProducts),
+            .. state.AddedInstalls
+                .Select(path => WowInstalls.FromFlavourPath(path, products, state.InstallProducts)
+                    ?? (missing.Contains(path) ? WowInstalls.MissingFromPath(path, products, state.InstallProducts) : null))
+                .OfType<WowInstall>(),
+        ]);
+    }
 
     internal Func<IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>?, IReadOnlyList<WowInstall>> DiscoverWowInstalls { get; set; } = WowInstalls.Discover;
 
@@ -468,9 +473,11 @@ public sealed partial class MainViewModel
 
     public Task<string?> PickFolderAsync() => _platform.PickFolderAsync();
 
-    public string? ValidateInstallFolder(string path, WowInstallViewModel? editing)
+    public string? ValidateInstallFolder(string path, WowInstallViewModel? editing) =>
+        ValidateInstall(path, WowInstalls.FromFlavourPath(path, _supportedProducts), editing);
+
+    private string? ValidateInstall(string path, WowInstall? install, WowInstallViewModel? editing)
     {
-        var install = WowInstalls.FromFlavourPath(path, _supportedProducts);
         if (install is null)
         {
             return $"{path} is not a valid WoW flavour directory.";
@@ -503,35 +510,39 @@ public sealed partial class MainViewModel
             throw new InvalidOperationException($"An update is running on {install.Label}; the game version and folder cannot change until it finishes.");
         }
 
-        var state = _stateStore.Load();
-        if (!string.Equals(flavourPath, install.FlavourPath, StringComparison.OrdinalIgnoreCase))
+        var isDetected = string.Equals(DetectedProduct(flavourPath), productCode, StringComparison.Ordinal);
+        _stateStore.Update(current =>
         {
-            state = AppStateStore.RemoveInstall(state, install.FlavourPath);
-            if (!state.AddedInstalls.Contains(flavourPath, StringComparer.OrdinalIgnoreCase))
+            if (!string.Equals(flavourPath, install.FlavourPath, StringComparison.OrdinalIgnoreCase))
             {
-                state.AddedInstalls.Add(flavourPath);
+                current = AppStateStore.RemoveInstall(current, install.FlavourPath);
+                if (!current.AddedInstalls.Contains(flavourPath, StringComparer.OrdinalIgnoreCase))
+                {
+                    current.AddedInstalls.Add(flavourPath);
+                }
             }
-        }
 
-        if (InstallNames.Clean(label) is { } cleaned)
-        {
-            state.InstallLabels[flavourPath] = cleaned;
-        }
-        else
-        {
-            state.InstallLabels.Remove(flavourPath);
-        }
+            if (InstallNames.Clean(label) is { } cleaned)
+            {
+                current.InstallLabels[flavourPath] = cleaned;
+            }
+            else
+            {
+                current.InstallLabels.Remove(flavourPath);
+            }
 
-        if (string.Equals(DetectedProduct(flavourPath), productCode, StringComparison.Ordinal))
-        {
-            state.InstallProducts.Remove(flavourPath);
-        }
-        else
-        {
-            state.InstallProducts[flavourPath] = productCode;
-        }
+            if (isDetected)
+            {
+                current.InstallProducts.Remove(flavourPath);
+            }
+            else
+            {
+                current.InstallProducts[flavourPath] = productCode;
+            }
 
-        _stateStore.Save(state with { SelectedInstall = flavourPath });
+            return current with { SelectedInstall = flavourPath };
+        });
+        var state = _stateStore.Load();
 
         if (!structural)
         {

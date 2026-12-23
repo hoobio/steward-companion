@@ -52,7 +52,8 @@ public sealed class AvaloniaPlatform : IUiPlatform
         var size = decodeWidth ?? 0;
         var image = new PlatformImage { Drawing = new ImageDrawing { Rect = new Rect(0, 0, size, size) } };
         _uriImages[(uri, decodeWidth)] = image;
-        _ = LoadAsync(uri, decodeWidth, image);
+        var http = Http;
+        _ = Task.Run(() => LoadAsync(http, uri, decodeWidth, image));
         return image;
     }
 
@@ -162,27 +163,29 @@ public sealed class AvaloniaPlatform : IUiPlatform
         }
     }
 
-    private async Task LoadAsync(Uri uri, int? decodeWidth, PlatformImage image)
+    private async Task LoadAsync(HttpClient? http, Uri uri, int? decodeWidth, PlatformImage image)
     {
-        if (Http is not { } http)
+        var cached = await ManifestIcon.ReadCachedAsync(uri).ConfigureAwait(false);
+        var shown = await TryShowAsync(cached, decodeWidth, image).ConfigureAwait(false);
+        var fresh = await ManifestIcon.RefreshOnceAsync(uri).ConfigureAwait(false);
+        if (!shown || (fresh is not null && !fresh.AsSpan().SequenceEqual(cached)))
+        {
+            shown |= await TryShowAsync(fresh, decodeWidth, image).ConfigureAwait(false);
+        }
+
+        if (shown || (http is null && !uri.IsFile))
         {
             return;
         }
 
         try
         {
-            var bytes = await http.GetByteArrayAsync(uri).ConfigureAwait(false);
-            var scaling = await Dispatcher.UIThread.InvokeAsync(() => Owner?.RenderScaling ?? 1);
-            var bitmap = await Task.Run(() =>
+            if (http is null || uri.IsFile)
             {
-                using var stream = new MemoryStream(bytes);
-                return Decode(stream, decodeWidth is { } width ? (int)Math.Ceiling(width * scaling) : null);
-            }).ConfigureAwait(false);
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                var width = decodeWidth ?? bitmap.Size.Width;
-                image.Drawing = new ImageDrawing { ImageSource = bitmap, Rect = new Rect(0, 0, width, width * bitmap.Size.Height / bitmap.Size.Width) };
-            });
+                throw new IOException($"{uri} is not a readable image");
+            }
+
+            await ShowAsync(await http.GetByteArrayAsync(uri).ConfigureAwait(false), decodeWidth, image).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ArgumentException or InvalidOperationException or IOException or NotSupportedException)
         {
@@ -192,6 +195,36 @@ public sealed class AvaloniaPlatform : IUiPlatform
                 image.MarkFailed();
             });
         }
+    }
+
+    private async Task<bool> TryShowAsync(byte[]? bytes, int? decodeWidth, PlatformImage image)
+    {
+        if (bytes is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            await ShowAsync(bytes, decodeWidth, image).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or NotSupportedException or TaskCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private async Task ShowAsync(byte[] bytes, int? decodeWidth, PlatformImage image)
+    {
+        var scaling = await Dispatcher.UIThread.InvokeAsync(() => Owner?.RenderScaling ?? 1).GetTask().ConfigureAwait(false);
+        using var stream = new MemoryStream(bytes);
+        var bitmap = Decode(stream, decodeWidth is { } pixels ? (int)Math.Ceiling(pixels * scaling) : null);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var width = decodeWidth ?? bitmap.Size.Width;
+            image.Drawing = new ImageDrawing { ImageSource = bitmap, Rect = new Rect(0, 0, width, width * bitmap.Size.Height / bitmap.Size.Width) };
+        });
     }
 
     private sealed class Timer : UiTimer

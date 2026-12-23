@@ -59,9 +59,11 @@ public sealed class AddonChannelViewModel
             return;
         }
 
-        var state = _stateStore.Load();
-        state.Channels[AddonId] = channel;
-        _stateStore.Save(state);
+        _stateStore.Update(state =>
+        {
+            state.Channels[AddonId] = channel;
+            return state;
+        });
         _channelChanged(AddonId, channel);
     }
 }

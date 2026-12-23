@@ -51,7 +51,7 @@ public static class ShellOpen
                 };
             }
         }
-        catch (Win32Exception ex)
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
             failure = $"{opener} could not be started ({ex.Message})";
         }

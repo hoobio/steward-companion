@@ -50,7 +50,7 @@ public sealed partial class MainViewModel
                 ? $"Release update check: {DisplayedVersion} is up to date ({suffix}, {LinuxInstall.Value})"
                 : $"Release update check: {release.Version} available ({suffix}, {LinuxInstall.Value})");
             LastAppUpdateCheck = new AppUpdateCheck(DisplayedVersion, release is not null, DateTimeOffset.Now);
-            _stateStore.Save(_stateStore.Load() with { AppUpdateCheck = LastAppUpdateCheck });
+            _stateStore.Update(state => state with { AppUpdateCheck = LastAppUpdateCheck });
             return release;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)

@@ -44,7 +44,7 @@ public sealed class ManifestCache
 
 public sealed class AddonUpdater
 {
-    internal static readonly Lock AddOnsWriteLock = new();
+    private const int DownloadAttempts = 3;
 
     // The Windows client reads AddOns (natively or under Wine), so a folder name follows Windows' file name rules on every OS.
     private static readonly char[] InvalidFolderChars = [.. "\"<>|:*?\\/", .. Enumerable.Range(0, 32).Select(code => (char)code)];
@@ -78,7 +78,9 @@ public sealed class AddonUpdater
 
     public TukUiSource TukUi { get; }
 
-    internal static readonly TimeSpan DirectTimeout = TimeSpan.FromSeconds(10);
+    internal Func<TimeSpan, CancellationToken, Task> RetryDelay { get; init; } = Task.Delay;
+
+    internal static readonly TimeSpan DirectTimeout= TimeSpan.FromSeconds(10);
 
     internal static readonly TimeSpan DirectSkip = TimeSpan.FromHours(1);
 
@@ -331,15 +333,36 @@ public sealed class AddonUpdater
         CancellationToken cancellationToken,
         IReadOnlyCollection<string>? foreignFolders = null)
     {
+        ArgumentNullException.ThrowIfNull(addon);
         ArgumentNullException.ThrowIfNull(release);
+        try
+        {
+            return await InstallWithFallbacksAsync(addon, channel, release, addOnsPath, progress, foreignFolders, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.Err(ex, $"Failed to install {addon.Id} {channel} into {addOnsPath}");
+            throw;
+        }
+    }
+
+    private async Task<(IReadOnlyList<string> Folders, AddonRelease Release)> InstallWithFallbacksAsync(
+        ManagedAddon addon,
+        string channel,
+        AddonRelease release,
+        string addOnsPath,
+        IProgress<double>? progress,
+        IReadOnlyCollection<string>? foreignFolders,
+        CancellationToken cancellationToken)
+    {
         if (release.Direct && DirectSkipped)
         {
-            return await InstallRefetchingOn404Async(addon, channel, await ProxyReleaseAsync(addon, channel, cancellationToken).ConfigureAwait(false), addOnsPath, progress, cancellationToken, foreignFolders).ConfigureAwait(false);
+            return await InstallWithFallbacksAsync(addon, channel, await ProxyReleaseAsync(addon, channel, cancellationToken).ConfigureAwait(false), addOnsPath, progress, foreignFolders, cancellationToken).ConfigureAwait(false);
         }
 
         try
         {
-            return (await InstallAsync(addon, channel, release, addOnsPath, progress, cancellationToken, foreignFolders).ConfigureAwait(false), release);
+            return (await InstallOnPoolAsync(addon, channel, release, addOnsPath, progress, foreignFolders, cancellationToken).ConfigureAwait(false), release);
         }
         catch (Exception ex) when (release.Direct && !cancellationToken.IsCancellationRequested)
         {
@@ -350,7 +373,7 @@ public sealed class AddonUpdater
                 throw;
             }
 
-            var installed = await InstallRefetchingOn404Async(addon, channel, proxied, addOnsPath, progress, cancellationToken, foreignFolders).ConfigureAwait(false);
+            var installed = await InstallWithFallbacksAsync(addon, channel, proxied, addOnsPath, progress, foreignFolders, cancellationToken).ConfigureAwait(false);
             if (!IsNetworkLevel(ex) || !string.Equals(installed.Release.Version, release.Version, StringComparison.Ordinal))
             {
                 _badDirectFiles.TryAdd(release.DirectFileId, 0);
@@ -368,7 +391,7 @@ public sealed class AddonUpdater
             }
 
             _logger.Info($"Zip for {addon.Id} {release.Version} returned 404; retrying with {fresh.Version}");
-            return (await InstallAsync(addon, channel, fresh, addOnsPath, progress, cancellationToken, foreignFolders).ConfigureAwait(false), fresh);
+            return (await InstallOnPoolAsync(addon, channel, fresh, addOnsPath, progress, foreignFolders, cancellationToken).ConfigureAwait(false), fresh);
         }
     }
 
@@ -381,86 +404,134 @@ public sealed class AddonUpdater
         CancellationToken cancellationToken,
         IReadOnlyCollection<string>? foreignFolders = null)
     {
-        _logger.Info($"Installing {addon.Id} {channel} {release.Version} into {addOnsPath}");
-        var tempZipPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.zip");
-        IReadOnlyList<string> folders;
+        ArgumentNullException.ThrowIfNull(addon);
+        ArgumentNullException.ThrowIfNull(release);
         try
         {
-            try
-            {
-                if (!release.Distributable)
-                {
-                    throw new InvalidOperationException($"{addon.Id} {release.Version} is not distributable; get it from {release.Website ?? "its website"}");
-                }
-
-                if (release.Zip is null || (!addon.IsCurseForge && release.TukUiProjectId is null && release.Sha256 is null))
-                {
-                    throw new InvalidOperationException($"{addon.Id} {release.Version} manifest has no zip or no sha256; refusing to install");
-                }
-
-                folders = InstallFolders(addon, release);
-                var zipUri = release.TukUiProjectId is { } projectId
-                    ? await TukUi.ZipUriAsync(projectId, release.Version, cancellationToken).ConfigureAwait(false)
-                    : ZipUri(addon, channel, release.Zip);
-                try
-                {
-                    await DownloadAsync(_httpClient, zipUri, tempZipPath, release.Size, progress, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                {
-                    ReportDownloadFailure(addon, release, zipUri, (int?)(ex as HttpRequestException)?.StatusCode, $"{ex.GetType().Name}: {ex.Message}");
-                    throw;
-                }
-
-                if (addon.IsCurseForge)
-                {
-                    try
-                    {
-                        VerifyZip(tempZipPath, release.Size);
-                    }
-                    catch (Exception ex) when (!release.Direct && ex is InvalidOperationException or InvalidDataException)
-                    {
-                        ReportDownloadFailure(addon, release, zipUri, null, ex.Message);
-                        throw;
-                    }
-                }
-                else if (release.TukUiProjectId is null)
-                {
-                    await VerifyChecksumAsync(tempZipPath, release.Sha256, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (addon.IsCurseForge)
-                {
-                    // CurseForge's module list can omit a folder its own zip ships (EllesmereUIForeverEssentials, 29 Sep 2026).
-                    folders = release.Direct ? ZipTocFolders(tempZipPath, addon.Id) : [.. folders.Union(ZipFolders(tempZipPath, addon.Id), StringComparer.OrdinalIgnoreCase)];
-                    if (foreignFolders is not null && folders.FirstOrDefault(folder => foreignFolders.Contains(folder, StringComparer.OrdinalIgnoreCase)) is { } taken)
-                    {
-                        throw new InvalidOperationException($"{addon.Id} ships {taken}, which belongs to another addon; refusing to install");
-                    }
-                }
-
-                RefuseForeignFolders(tempZipPath, folders);
-                lock (AddOnsWriteLock)
-                {
-                    Uninstall(addOnsPath, folders);
-                    ExtractZip(tempZipPath, addOnsPath);
-                }
-            }
-            finally
-            {
-                if (File.Exists(tempZipPath))
-                {
-                    File.Delete(tempZipPath);
-                }
-            }
-
-            _logger.Info($"Installed {addon.Id} {channel} {release.Version} into {addOnsPath}");
-            return folders;
+            return await InstallOnPoolAsync(addon, channel, release, addOnsPath, progress, foreignFolders, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _logger.Err(ex, $"Failed to install {addon.Id} {channel} into {addOnsPath}");
             throw;
+        }
+    }
+
+    private Task<IReadOnlyList<string>> InstallOnPoolAsync(
+        ManagedAddon addon,
+        string channel,
+        AddonRelease release,
+        string addOnsPath,
+        IProgress<double>? progress,
+        IReadOnlyCollection<string>? foreignFolders,
+        CancellationToken cancellationToken) =>
+        Task.Run(() => DownloadAndSwapAsync(addon, channel, release, addOnsPath, progress, foreignFolders, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<string>> DownloadAndSwapAsync(
+        ManagedAddon addon,
+        string channel,
+        AddonRelease release,
+        string addOnsPath,
+        IProgress<double>? progress,
+        IReadOnlyCollection<string>? foreignFolders,
+        CancellationToken cancellationToken)
+    {
+        _logger.Info($"Installing {addon.Id} {channel} {release.Version} into {addOnsPath}");
+        var tempZipPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.zip");
+        IReadOnlyList<string> folders;
+        try
+        {
+            if (!release.Distributable)
+            {
+                throw new InvalidOperationException($"{addon.Id} {release.Version} is not distributable; get it from {release.Website ?? "its website"}");
+            }
+
+            if (release.Zip is null || (!addon.IsCurseForge && release.TukUiProjectId is null && release.Sha256 is null))
+            {
+                throw new InvalidOperationException($"{addon.Id} {release.Version} manifest has no zip or no sha256; refusing to install");
+            }
+
+            folders = InstallFolders(addon, release);
+            var zipUri = release.TukUiProjectId is { } projectId
+                ? await TukUi.ZipUriAsync(projectId, release.Version, cancellationToken).ConfigureAwait(false)
+                : ZipUri(addon, channel, release.Zip);
+            try
+            {
+                await DownloadRetryingAsync(addon, zipUri, tempZipPath, release.Size, progress, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                ReportDownloadFailure(addon, release, zipUri, (int?)(ex as HttpRequestException)?.StatusCode, $"{ex.GetType().Name}: {ex.Message}");
+                throw;
+            }
+
+            if (addon.IsCurseForge)
+            {
+                try
+                {
+                    VerifyZip(tempZipPath, release.Size);
+                }
+                catch (Exception ex) when (!release.Direct && ex is InvalidOperationException or InvalidDataException)
+                {
+                    ReportDownloadFailure(addon, release, zipUri, null, ex.Message);
+                    throw;
+                }
+            }
+            else if (release.TukUiProjectId is null)
+            {
+                await VerifyChecksumAsync(tempZipPath, release.Sha256, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (addon.IsCurseForge)
+            {
+                // CurseForge's module list can omit a folder its own zip ships (EllesmereUIForeverEssentials, 29 Sep 2026).
+                folders = release.Direct ? ZipTocFolders(tempZipPath, addon.Id) : [.. folders.Union(ZipFolders(tempZipPath, addon.Id), StringComparer.OrdinalIgnoreCase)];
+            }
+
+            RefuseForeignFolders(tempZipPath, folders);
+            RefuseUnsafeFolders(addOnsPath, folders);
+            using var staging = AddOnsStaging.Create(addOnsPath);
+            var retry = new FileRetry(FileRetry.InstallBudget);
+            retry.Run(() => ExtractZip(tempZipPath, staging.Incoming));
+            cancellationToken.ThrowIfCancellationRequested();
+            var foreign = (foreignFolders ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var shipped = AddOnsFolder.Shipped(staging).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (folders.Where(folder => foreign.Contains(folder) && shipped.Contains(folder)).ToList() is { Count: > 0 } taken)
+            {
+                _logger.Warn(null, $"{addon.Id} ships {string.Join(", ", taken)}, which belongs to another addon; replacing it");
+            }
+
+            folders = [.. folders.Where(folder => shipped.Contains(folder) || !foreign.Contains(folder))];
+            AddOnsFolder.Swap(addOnsPath, staging, folders, retry, _logger);
+        }
+        finally
+        {
+            if (!FileRetry.TryDelete(tempZipPath))
+            {
+                _logger.Info($"Could not delete the downloaded {tempZipPath}");
+            }
+        }
+
+        _logger.Info($"Installed {addon.Id} {channel} {release.Version} into {addOnsPath}");
+        return folders;
+    }
+
+    private async Task DownloadRetryingAsync(
+        ManagedAddon addon, Uri zipUri, string destinationPath, long expectedSize, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await DownloadAsync(_httpClient, zipUri, destinationPath, expectedSize, progress, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (attempt < DownloadAttempts - 1 && !cancellationToken.IsCancellationRequested && TransientHttp.IsRetryable(ex))
+            {
+                _logger.Info($"Download of {addon.Id} failed ({FailureReason(ex)}); trying again");
+            }
+
+            await RetryDelay(TransientHttp.Backoff(attempt), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -517,14 +588,17 @@ public sealed class AddonUpdater
 
         var buffer = new byte[81920];
         long totalRead = 0;
+        var reported = 0d;
         int bytesRead;
         while ((bytesRead = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
         {
             await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
             totalRead += bytesRead;
-            if (expectedSize > 0)
+            var fraction = expectedSize > 0 ? (double)totalRead / expectedSize : 0;
+            if (fraction - reported >= 0.01 || (fraction >= 1 && reported < 1))
             {
-                progress?.Report((double)totalRead / expectedSize);
+                reported = fraction;
+                progress?.Report(fraction);
             }
         }
     }
@@ -635,17 +709,17 @@ public sealed class AddonUpdater
         return folders;
     }
 
-    public static void Uninstall(string addOnsPath, IReadOnlyList<string> folders)
+    public static void Uninstall(string addOnsPath, IReadOnlyList<string> folders, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(folders);
+        AddOnsFolder.Uninstall(addOnsPath, folders, FileRetry.Short(), logger ?? NullLogger.Instance);
+    }
+
+    internal static void RefuseUnsafeFolders(string addOnsPath, IEnumerable<string> folders)
+    {
         if (folders.Select(folder => RemovalRefusal(addOnsPath, folder)).FirstOrDefault(message => message is not null) is { } refusal)
         {
             throw new InvalidOperationException(refusal);
-        }
-
-        foreach (var folder in folders)
-        {
-            RemoveExistingInstall(addOnsPath, folder);
         }
     }
 
@@ -676,46 +750,7 @@ public sealed class AddonUpdater
         return parts;
     }
 
-    public static void RemoveExistingInstall(string addOnsPath, string folderName)
-    {
-        if (RemovalRefusal(addOnsPath, folderName) is { } refusal)
-        {
-            throw new InvalidOperationException(refusal);
-        }
-
-        var existingPath = Path.Combine(addOnsPath, folderName);
-        if (!Directory.Exists(existingPath))
-        {
-            return;
-        }
-
-        if (!IsLink(existingPath))
-        {
-            RemoveNestedLinks(existingPath);
-            var walk = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
-            foreach (var file in Directory.EnumerateFiles(existingPath, "*", walk))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-            }
-        }
-
-        Directory.Delete(existingPath, recursive: true);
-    }
-
-    private static void RemoveNestedLinks(string folder)
-    {
-        foreach (var directory in new DirectoryInfo(folder).GetDirectories("*", new EnumerationOptions { AttributesToSkip = 0 }))
-        {
-            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            {
-                directory.Delete();
-            }
-            else
-            {
-                RemoveNestedLinks(directory.FullName);
-            }
-        }
-    }
+    public static void RemoveExistingInstall(string addOnsPath, string folderName) => Uninstall(addOnsPath, [folderName]);
 
     public static bool IsLink(string path) =>
         Directory.Exists(path) && new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint);

@@ -114,8 +114,7 @@ public sealed class SessionService : ISessionService
 
     public void ClearSession()
     {
-        var state = _stateStore.Load();
-        _stateStore.Save(state with { EncryptedSessionToken = null });
+        _stateStore.Update(state => state with { EncryptedSessionToken = null });
 
         foreach (Cookie cookie in _cookieContainer.GetCookies(new Uri(_baseUrl)))
         {
@@ -188,8 +187,7 @@ public sealed class SessionService : ISessionService
 
         if (SecretProtection.Protect(Encoding.UTF8.GetBytes(token), _logger) is { } protectedToken)
         {
-            var state = _stateStore.Load();
-            _stateStore.Save(state with { EncryptedSessionToken = Convert.ToBase64String(protectedToken) });
+            _stateStore.Update(state => state with { EncryptedSessionToken = Convert.ToBase64String(protectedToken) });
         }
         else
         {

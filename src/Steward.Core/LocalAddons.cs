@@ -106,10 +106,22 @@ public static class LocalAddons
                 .Concat(Directory.EnumerateFiles(folderPath, folderName + "-*.toc"))
                 .OrderBy(Path.GetFileName, StringComparer.Ordinal)];
         }
-        catch (DirectoryNotFoundException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Directory.Exists is true for a dangling junction, and a folder can vanish mid-scan
+            // Directory.Exists is true for a dangling junction, and an install can delete or lock a folder mid-scan
             return [];
+        }
+    }
+
+    private static bool MatchesInterface(string tocPath, int clientInterface)
+    {
+        try
+        {
+            return TocFile.MatchesInterface(TocFile.ReadDirective(tocPath, "Interface"), clientInterface);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -121,7 +133,7 @@ public static class LocalAddons
         if (clientInterface is { } client)
         {
             var match = suffixed.Concat(File.Exists(exact) ? [exact] : [])
-                .FirstOrDefault(toc => TocFile.MatchesInterface(TocFile.ReadDirective(toc, "Interface"), client));
+                .FirstOrDefault(toc => MatchesInterface(toc, client));
             if (match is not null)
             {
                 return match;
@@ -134,9 +146,16 @@ public static class LocalAddons
     public static LocalAddon? Read(string addOnsPath, string folderName, int? clientInterface = null)
     {
         var folderPath = Path.Combine(addOnsPath, folderName);
-        return Directory.Exists(folderPath) && ReadCandidate(folderPath, folderName, clientInterface) is { } candidate
-            ? new LocalAddon(candidate.FolderName, candidate.Name, candidate.Version, candidate.Interface, [])
-            : null;
+        try
+        {
+            return Directory.Exists(folderPath) && ReadCandidate(folderPath, folderName, clientInterface) is { } candidate
+                ? new LocalAddon(candidate.FolderName, candidate.Name, candidate.Version, candidate.Interface, [])
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     public static DeclaredAddonIds? ReadDeclaredIds(string addOnsPath, string folderName, int? clientInterface = null)
@@ -147,12 +166,19 @@ public static class LocalAddons
             return null;
         }
 
-        return new DeclaredAddonIds(
-            int.TryParse(TocFile.ReadDirective(tocPath, "X-Curse-Project-ID"), out var curseId) ? curseId : null,
-            TocFile.ReadDirective(tocPath, "X-Wago-ID"),
-            TocFile.ReadDirective(tocPath, "X-WoWI-ID"),
-            int.TryParse(TocFile.ReadDirective(tocPath, "X-Tukui-ProjectID"), out var tukUiId) ? tukUiId : null,
-            TocFile.ReadDirective(tocPath, "X-Tukui-ProjectFolders") is { } tukUiFolders ? [.. SplitDeps(tukUiFolders)] : null);
+        try
+        {
+            return new DeclaredAddonIds(
+                int.TryParse(TocFile.ReadDirective(tocPath, "X-Curse-Project-ID"), out var curseId) ? curseId : null,
+                TocFile.ReadDirective(tocPath, "X-Wago-ID"),
+                TocFile.ReadDirective(tocPath, "X-WoWI-ID"),
+                int.TryParse(TocFile.ReadDirective(tocPath, "X-Tukui-ProjectID"), out var tukUiId) ? tukUiId : null,
+                TocFile.ReadDirective(tocPath, "X-Tukui-ProjectFolders") is { } tukUiFolders ? [.. SplitDeps(tukUiFolders)] : null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static Candidate? ReadCandidate(string folderPath, string folderName, int? clientInterface)

@@ -109,8 +109,8 @@ public sealed partial class InstanceCoordination : IDisposable
         _showWait = ThreadPool.RegisterWaitForSingleObject(
             _show, (_, _) => ui.TryEnqueue(show), null, Timeout.Infinite, executeOnlyOnce: false);
         _quitWait = ThreadPool.RegisterWaitForSingleObject(
-            _quit, (_, _) => ui.TryEnqueue(() => _ = quit()), null, Timeout.Infinite, executeOnlyOnce: false);
-        _ = Task.Run(() => ListenForLinksAsync(link => ui.TryEnqueue(() => _ = receiveLink(link))));
+            _quit, (_, _) => ui.TryEnqueue(() => LogFailures(quit(), "Quit request")), null, Timeout.Infinite, executeOnlyOnce: false);
+        LogFailures(Task.Run(() => ListenForLinksAsync(link => ui.TryEnqueue(() => LogFailures(receiveLink(link), "Received link")))), "Link pipe");
     }
 
     private static void LogTimeout(string ownTrain, string? otherTrain) =>

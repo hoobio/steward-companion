@@ -79,15 +79,15 @@ public sealed partial class InstanceCoordination : IDisposable
     public void ListenForSignals(IUiPlatform ui, Action show, Func<Task> quit, Func<string, Task> receiveLink)
     {
         ArgumentNullException.ThrowIfNull(ui);
-        _ = Task.Run(() => InstanceSocket.AcceptAsync(
+        LogFailures(Task.Run(() => InstanceSocket.AcceptAsync(
             _listener,
             message => InstanceSocket.Dispatch(
                 message,
                 () => ui.TryEnqueue(show),
-                () => ui.TryEnqueue(() => _ = quit()),
-                link => ui.TryEnqueue(() => _ = receiveLink(link))),
+                () => ui.TryEnqueue(() => LogFailures(quit(), "Quit request")),
+                link => ui.TryEnqueue(() => LogFailures(receiveLink(link), "Received link"))),
             ex => Log(AppInfo.Train, ex, "Instance socket connection failed"),
-            TimeSpan.FromSeconds(10)));
+            TimeSpan.FromSeconds(10))), "Instance socket");
     }
 
     public void Dispose()
@@ -196,7 +196,7 @@ public sealed partial class InstanceCoordination : IDisposable
                     onMessage(line);
                 }
             }
-            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException)
+            catch (Exception ex)
             {
                 onError(ex);
             }

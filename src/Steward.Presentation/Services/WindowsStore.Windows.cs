@@ -82,11 +82,11 @@ public sealed class WindowsStore(ILogger logger) : IDisposable
 
             if (!AppInfo.IsGitHubRelease)
             {
-                _ = Task.Run(async () =>
+                Task.Run(async () =>
                 {
                     await Task.Delay(TimeSpan.FromMinutes(2)).ConfigureAwait(false);
                     LogStoreCopyVersion("2 minutes after");
-                });
+                }).LogFailures(logger, "Reading the Store copy's version");
             }
         }
         catch (Exception ex)

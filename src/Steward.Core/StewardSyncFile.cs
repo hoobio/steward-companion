@@ -95,7 +95,8 @@ public static class StewardSyncFile
         ArgumentNullException.ThrowIfNull(payload);
 
         var tocPath = Path.Combine(addOnsPath, StewardSavedVariables.AddonName, $"{StewardSavedVariables.AddonName}.toc");
-        lock (AddonUpdater.AddOnsWriteLock)
+        var retry = FileRetry.Short();
+        lock (AddOnsFolder.WriteLock(addOnsPath))
         {
             if (!File.Exists(tocPath))
             {
@@ -103,13 +104,13 @@ public static class StewardSyncFile
                     $"{tocPath} does not exist; the Steward addon must be installed before writing {FileName}");
             }
 
-            var wroteAvatar = TryWriteAvatar(addOnsPath, payload.Avatar);
-            var avatarIds = SyncPersonAvatars(addOnsPath, payload, avatarIndex);
-            WriteGuarded(addOnsPath, FileName, Encoding.UTF8.GetBytes(Render(payload, wroteAvatar, fingerprint ?? Fingerprint(payload), avatarIds)));
+            var wroteAvatar = TryWriteAvatar(addOnsPath, payload.Avatar, retry);
+            var avatarIds = SyncPersonAvatars(addOnsPath, payload, avatarIndex, retry);
+            WriteGuarded(addOnsPath, FileName, Encoding.UTF8.GetBytes(Render(payload, wroteAvatar, fingerprint ?? Fingerprint(payload), avatarIds)), FileRetry.Short());
         }
     }
 
-    private static HashSet<string> SyncPersonAvatars(string addOnsPath, SyncPayload payload, IReadOnlyDictionary<string, string>? index)
+    private static HashSet<string> SyncPersonAvatars(string addOnsPath, SyncPayload payload, IReadOnlyDictionary<string, string>? index, FileRetry retry)
     {
         var wanted = PersonAvatars.Wanted(payload);
         foreach (var (userId, image) in payload.Avatars)
@@ -121,7 +122,7 @@ public static class StewardSyncFile
 
             try
             {
-                WriteGuarded(addOnsPath, PersonAvatars.FileNameFor(userId), AvatarTga.Encode(image));
+                WriteGuarded(addOnsPath, PersonAvatars.FileNameFor(userId), AvatarTga.Encode(image), retry);
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
             {
@@ -138,13 +139,7 @@ public static class StewardSyncFile
                     continue;
                 }
 
-                try
-                {
-                    File.Delete(file);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                }
+                FileRetry.TryDelete(file);
             }
         }
 
@@ -152,7 +147,7 @@ public static class StewardSyncFile
         return wanted;
     }
 
-    private static bool TryWriteAvatar(string addOnsPath, AvatarImage? avatar)
+    private static bool TryWriteAvatar(string addOnsPath, AvatarImage? avatar, FileRetry retry)
     {
         if (avatar is null)
         {
@@ -161,7 +156,7 @@ public static class StewardSyncFile
 
         try
         {
-            WriteGuarded(addOnsPath, AvatarFileName, AvatarTga.Encode(avatar));
+            WriteGuarded(addOnsPath, AvatarFileName, AvatarTga.Encode(avatar), retry);
             return true;
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
@@ -170,7 +165,7 @@ public static class StewardSyncFile
         }
     }
 
-    private static void WriteGuarded(string addOnsPath, string fileName, byte[] contents)
+    private static void WriteGuarded(string addOnsPath, string fileName, byte[] contents, FileRetry retry)
     {
         var addonRoot = Path.GetFullPath(
             Path.Combine(addOnsPath, StewardSavedVariables.AddonName) + Path.DirectorySeparatorChar);
@@ -188,9 +183,7 @@ public static class StewardSyncFile
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        var tempPath = target + ".tmp";
-        File.WriteAllBytes(tempPath, contents);
-        File.Move(tempPath, target, overwrite: true);
+        retry.Replace(target, contents);
     }
 
     private static LuaValue ToLua(SyncPayload payload, bool withAvatar, string? fingerprint, IReadOnlySet<string>? avatarIds)

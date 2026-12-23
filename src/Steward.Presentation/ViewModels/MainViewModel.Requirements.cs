@@ -70,10 +70,14 @@ public sealed partial class MainViewModel
     private async Task InstallRequirementAsync(
         WowInstallViewModel install, ManagedAddon addon, string channel, AddonRelease release, IProgress<double> progress, CancellationToken cancellationToken)
     {
-        var folders = await _addonUpdater.InstallAsync(addon, channel, release, install.AddOnsPath, progress, cancellationToken, ExcludedFoldersForOthers(install, addon.Id)).ConfigureAwait(true);
-        var state = _stateStore.Load();
-        state.Installs[AppStateStore.Key(install.FlavourPath, addon.Id)] = new InstalledAddonRecord(release.Version, channel, release.Sha256, DateTimeOffset.Now, folders, release.Requires);
-        var records = state.ProviderAddons.GetValueOrDefault(install.FlavourPath) ?? [];
+        var foreignFolders = ExcludedFoldersForOthers(install, addon.Id);
+        var folders = await Task.Run(() => _addonUpdater.InstallAsync(addon, channel, release, install.AddOnsPath, progress, cancellationToken, foreignFolders), cancellationToken).ConfigureAwait(true);
+        _stateStore.Update(state =>
+        {
+            state.Installs[AppStateStore.Key(install.FlavourPath, addon.Id)] = new InstalledAddonRecord(release.Version, channel, release.Sha256, DateTimeOffset.Now, folders, release.Requires);
+            return state;
+        });
+        var records = ProviderRecords(install.FlavourPath);
         if (CurseForgeEnabled
             && addon.Id.Split('-') is ["curseforge", var mod, var type]
             && int.TryParse(mod, out var modId)
@@ -92,16 +96,20 @@ public sealed partial class MainViewModel
                 _logger.Warn(ex, $"CurseForge icon for {addon.Id} failed");
             }
 
-            records = [.. records, new ProviderAddonRecord(addon.Id, primary, addon.Name ?? primary, CurseForgeAddons.Source, modId, versionType, modules, iconUrl, release.Website)];
-            SaveProviderRecords(state, install.FlavourPath, records);
-        }
-        else
-        {
-            _stateStore.Save(state);
+            var added = new ProviderAddonRecord(addon.Id, primary, addon.Name ?? primary, CurseForgeAddons.Source, modId, versionType, modules, iconUrl, release.Website);
+            _stateStore.Update(state =>
+            {
+                state.ProviderAddons[install.FlavourPath] =
+                    [.. (state.ProviderAddons.GetValueOrDefault(install.FlavourPath) ?? []).Where(record => !string.Equals(record.Id, addon.Id, StringComparison.OrdinalIgnoreCase)), added];
+                return state;
+            });
         }
 
         _logger.Info($"Installed {addon.Id} {release.Version} on {install.FlavourPath} as a requirement");
         SyncProviderRows(install);
-        install.AddonRows.FirstOrDefault(row => string.Equals(row.AddonId, addon.Id, StringComparison.OrdinalIgnoreCase))?.RefreshInstalledVersion();
+        if (install.AddonRows.FirstOrDefault(row => string.Equals(row.AddonId, addon.Id, StringComparison.OrdinalIgnoreCase)) is { } installed)
+        {
+            await installed.RefreshInstalledVersionAsync().ConfigureAwait(true);
+        }
     }
 }

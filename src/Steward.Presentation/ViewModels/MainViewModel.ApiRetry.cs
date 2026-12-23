@@ -62,7 +62,7 @@ public sealed partial class MainViewModel
     {
         if (HasApiRetry)
         {
-            _ = RetryApiAsync();
+            RetryApiAsync().LogFailures(_logger, "Steward API retry");
         }
     }
 
@@ -80,7 +80,7 @@ public sealed partial class MainViewModel
         {
             _apiRetryTimer = _platform.CreateTimer();
             _apiRetryTimer.IsRepeating = false;
-            _apiRetryTimer.Tick += (_, _) => _ = RetryApiAsync();
+            _apiRetryTimer.Tick += (_, _) => RetryApiAsync().LogFailures(_logger, "Steward API retry");
         }
 
         _apiRetryTimer.Interval = TransientHttp.Backoff(_apiRetryAttempt);

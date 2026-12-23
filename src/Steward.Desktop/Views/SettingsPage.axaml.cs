@@ -180,15 +180,14 @@ public sealed partial class SettingsPage : UserControl
     private void OnPrivacyClick(object? sender, RoutedEventArgs e) =>
         Open("https://github.com/hoobio/steward-companion/blob/main/PRIVACY.md");
 
-    private void OnOpenDataFolderClick(object? sender, RoutedEventArgs e)
-    {
-        Directory.CreateDirectory(ViewModel.DataFolder);
-        Open(WindowsShell.DisplayDataFolder(ViewModel.DataFolder));
-    }
+    private void OnOpenDataFolderClick(object? sender, RoutedEventArgs e) => _ = OpenFolderAsync(ViewModel.DataFolder);
 
-    private void OnOpenLogFolderClick(object? sender, RoutedEventArgs e)
-    {
-        Directory.CreateDirectory(ViewModel.LogFolder);
-        Open(WindowsShell.DisplayDataFolder(ViewModel.LogFolder));
-    }
+    private void OnOpenLogFolderClick(object? sender, RoutedEventArgs e) => _ = OpenFolderAsync(ViewModel.LogFolder);
+
+    private static async Task OpenFolderAsync(string folder) =>
+        Open(await Task.Run(() =>
+        {
+            Directory.CreateDirectory(folder);
+            return WindowsShell.DisplayDataFolder(folder);
+        }));
 }

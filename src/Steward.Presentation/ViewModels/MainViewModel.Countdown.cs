@@ -49,7 +49,7 @@ public sealed partial class MainViewModel
             return;
         }
 
-        _stateStore.Save(_stateStore.Load() with { ProductOverrides = products.Count > 0 ? [.. products] : null });
+        _stateStore.Update(state => state with { ProductOverrides = products.Count > 0 ? [.. products] : null });
         ApplyProducts(products);
     }
 

@@ -244,7 +244,7 @@ public sealed class RetiredAddonsTests : IDisposable
 
         await RetiredAddons.RemoveAsync(found, _ =>
         {
-            checks.Add(AddonUpdater.AddOnsWriteLock.IsHeldByCurrentThread);
+            checks.Add(AddOnsFolder.WriteLock(AddOns(checks.Count == 0 ? Flavour : Beta)).IsHeldByCurrentThread);
             return false;
         }, recycle: Delete);
 
@@ -265,10 +265,10 @@ public sealed class RetiredAddonsTests : IDisposable
             return gate.Task;
         });
         await started.Task;
-        var entered = AddonUpdater.AddOnsWriteLock.TryEnter();
+        var entered = AddOnsFolder.WriteLock(AddOns(Flavour)).TryEnter();
         if (entered)
         {
-            AddonUpdater.AddOnsWriteLock.Exit();
+            AddOnsFolder.WriteLock(AddOns(Flavour)).Exit();
         }
 
         Assert.False(entered);
@@ -278,31 +278,38 @@ public sealed class RetiredAddonsTests : IDisposable
     }
 
     [Fact]
-    public async Task RecycleFolders_WowRunning_MovesNothingAndSaysWhy()
+    public async Task RecycleFolders_HoldsTheWriteLockForEachFolder()
     {
-        var calls = 0;
+        var held = new List<bool>();
 
-        var outcome = await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor", "RXPAuthor_Data"], () => AddonUpdater.AddOnsWriteLock.IsHeldByCurrentThread, (_, _) =>
+        var outcome = await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor", "RXPAuthor_Data"], (_, _) =>
         {
-            calls++;
+            held.Add(AddOnsFolder.WriteLock(AddOns(Flavour)).IsHeldByCurrentThread);
             return Task.CompletedTask;
         });
 
-        Assert.Equal(0, calls);
-        Assert.Equal(["RXPAuthor", "RXPAuthor_Data"], outcome.Left);
-        Assert.Equal("Uninstall failed, nothing was moved: World of Warcraft is running from this install. Close it and try again.", outcome.Failure);
+        Assert.Equal([true, true], held);
+        Assert.Equal(["RXPAuthor", "RXPAuthor_Data"], outcome.Moved);
+    }
+
+    [Fact]
+    public async Task RecycleFolders_EveryFolderFails_SaysNothingWasRemoved()
+    {
+        var outcome = await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor"], (_, _) => throw new IOException("in use"));
+
+        Assert.Equal("Uninstall failed, nothing was removed: in use", outcome.Failure);
     }
 
     [Fact]
     public async Task RecycleFolders_OneFolderFails_ReportsWhichMovedAndWhichDidNot()
     {
-        var outcome = await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor", "RXPAuthor_Data", "RXPAuthor_Media"], () => false, (_, folder) =>
+        var outcome = await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor", "RXPAuthor_Data", "RXPAuthor_Media"], (_, folder) =>
             folder == "RXPAuthor_Data" ? throw new IOException("the Recycle Bin could not take it") : Task.CompletedTask);
 
         Assert.Equal(["RXPAuthor", "RXPAuthor_Media"], outcome.Moved);
         Assert.Equal(["RXPAuthor_Data"], outcome.Left);
-        Assert.Equal($"Uninstall did not finish:RXPAuthor, RXPAuthor_Media moved to {AddonRecycler.Destination}, RXPAuthor_Data still in the AddOns folder: the Recycle Bin could not take it", outcome.Failure);
-        Assert.Null((await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor"], () => false, (_, _) => Task.CompletedTask)).Failure);
+        Assert.Equal("Uninstall did not finish: RXPAuthor, RXPAuthor_Media removed, RXPAuthor_Data still in the AddOns folder: the Recycle Bin could not take it", outcome.Failure);
+        Assert.Null((await AddonRecycler.RecycleFoldersAsync(AddOns(Flavour), ["RXPAuthor"], (_, _) => Task.CompletedTask)).Failure);
     }
 
     [Fact]
@@ -382,7 +389,7 @@ public sealed class RetiredAddonsTests : IDisposable
         string Label(string flavour) => flavour == Flavour ? "Forever" : "Beta";
 
         Assert.Equal(
-            $"These addons were retired: Gamer Guides (folder HoobiScripts_GamerGuides, Forever, now part of Steward Guides), Gamer Guides (folder HoobiScripts_GamerGuides, Beta, now part of Steward Guides), RXP Author (folder RXPAuthor, Forever). Uninstall them? Their folders are moved to {AddonRecycler.Destination}.",
+            $"These addons were retired: Gamer Guides (folder HoobiScripts_GamerGuides, Forever, now part of Steward Guides), Gamer Guides (folder HoobiScripts_GamerGuides, Beta, now part of Steward Guides), RXP Author (folder RXPAuthor, Forever). Uninstall them? Each folder is moved to {AddonRecycler.Destination}.",
             RetiredAddons.Prompt(found, Label));
         Assert.Equal($"This addon was retired: RXP Author (folder RXPAuthor, Forever). Uninstall it? Its folder is moved to {AddonRecycler.Destination}.", RetiredAddons.Prompt([new RetiredFolder(Flavour, RxpAuthor)], Label));
         Assert.Equal("Gamer Guides: Guides moved to Steward Guides.", RetiredAddons.Reasons(found));
@@ -404,18 +411,54 @@ public sealed class RetiredAddonsTests : IDisposable
     }
 
     [Fact]
-    public async Task Recycle_LinkOrUnsafeName_IsRefusedAndLeftInPlace()
+    public async Task Recycle_BinRefusesEveryTime_MovesTheFolderToTheBackupFolder()
+    {
+        Seed(Flavour, "RXPAuthor");
+        var backup = Path.Combine(_root, "Removed addons");
+        var calls = 0;
+
+        await AddonRecycler.RecycleAsync(
+            AddOns(Flavour), "RXPAuthor", _ =>
+            {
+                calls++;
+                throw new IOException("the Recycle Bin could not take it");
+            }, backup, new FileRetry(FileRetry.ShortBudget, _ => { }));
+
+        Assert.True(calls > 1);
+        Assert.False(Directory.Exists(Path.Combine(AddOns(Flavour), "RXPAuthor")));
+        Assert.True(File.Exists(Path.Combine(Assert.Single(Directory.GetDirectories(backup)), "RXPAuthor", "RXPAuthor.toc")));
+    }
+
+    [Fact]
+    public async Task Recycle_Link_RemovesOnlyTheLinkAndTheTargetSurvives()
     {
         var target = Seed(Path.Combine(_root, "elsewhere"), "Real");
         var link = Path.Combine(Directory.CreateDirectory(AddOns(Flavour)).FullName, "Linked");
         AddonUpdaterTests.Junction(link, target);
+        var backup = Path.Combine(_root, "Removed addons");
+        var calls = 0;
 
-        await Assert.ThrowsAsync<IOException>(() => AddonRecycler.RecycleAsync(AddOns(Flavour), "Linked"));
+        await AddonRecycler.RecycleAsync(
+            AddOns(Flavour), "Linked", _ =>
+            {
+                calls++;
+                return Task.CompletedTask;
+            }, backup, new FileRetry(FileRetry.ShortBudget, _ => { }));
+
+        Assert.Empty(Directory.GetFileSystemEntries(AddOns(Flavour)));
+        Assert.Equal("## Title: x", File.ReadAllText(Path.Combine(target, "Real.toc")));
+        Assert.Equal(0, calls);
+        Assert.False(Directory.Exists(backup));
+    }
+
+    [Fact]
+    public async Task Recycle_UnsafeName_IsRefusedAndLeftInPlace()
+    {
+        Seed(Flavour, "RXPAuthor");
+
         await Assert.ThrowsAsync<IOException>(() => AddonRecycler.RecycleAsync(AddOns(Flavour), "..."));
-        Assert.True(Directory.Exists(link));
-        Assert.True(Directory.Exists(AddOns(Flavour)));
-        Assert.True(File.Exists(Path.Combine(target, "Real.toc")));
-        Directory.Delete(link);
+
+        Assert.True(File.Exists(Path.Combine(AddOns(Flavour), "RXPAuthor", "RXPAuthor.toc")));
     }
 
     [Fact]

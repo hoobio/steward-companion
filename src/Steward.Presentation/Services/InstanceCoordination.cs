@@ -9,6 +9,18 @@ public sealed partial class InstanceCoordination
 
     public string? Link { get; private init; }
 
+    private static async void LogFailures(Task task, string work)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log(AppInfo.Train, ex, $"{work} failed");
+        }
+    }
+
     private static void Log(string ownTrain, Exception? exception, string message)
     {
         var logDirectory = Path.Combine(LocalData.Folder, "logs");

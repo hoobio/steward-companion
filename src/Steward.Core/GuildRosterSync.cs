@@ -20,8 +20,7 @@ public static class GuildRosterSync
         }
 
         var fingerprint = StewardSyncFile.Fingerprint(payload);
-        var state = stateStore.Load();
-        var avatarIndex = state.PersonAvatars.GetValueOrDefault(install.FlavourPath);
+        var avatarIndex = stateStore.Load().PersonAvatars.GetValueOrDefault(install.FlavourPath);
         if (!force
             && StewardSyncFile.ReadFingerprint(install.AddOnsPath) == fingerprint
             && (payload.Avatar is null || File.Exists(StewardSyncFile.AvatarPathFor(install.AddOnsPath)))
@@ -41,9 +40,12 @@ public static class GuildRosterSync
             return false;
         }
 
-        PersonAvatars.Record(state, install, payload);
-        state.GuildRosterSync[install.FlavourPath] = fingerprint;
-        stateStore.Save(state);
+        stateStore.Update(current =>
+        {
+            PersonAvatars.Record(current, install, payload);
+            current.GuildRosterSync[install.FlavourPath] = fingerprint;
+            return current;
+        });
         logger.Info($"StewardSync.lua written for {install.FlavourPath}");
         return true;
     }

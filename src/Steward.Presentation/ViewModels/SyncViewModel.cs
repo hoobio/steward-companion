@@ -3,11 +3,14 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
+using Microsoft.Extensions.Logging;
+
+using Steward.App.Services;
 using Steward.Core;
 
 namespace Steward.App.ViewModels;
 
-public sealed partial class SyncViewModel : ObservableObject
+public sealed partial class SyncViewModel : ObservableObject, IDisposable
 {
     private const string ProfessionsDatasetKey = "professions";
     private const string GuildRosterDatasetKey = "guild-roster";
@@ -42,7 +45,7 @@ public sealed partial class SyncViewModel : ObservableObject
     ];
 
     private readonly MainViewModel _main;
-    private readonly Dictionary<string, SavedVariablesWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SavedVariablesWatcherSet _watchers;
     private readonly Dictionary<string, bool> _expansionChoices = new(StringComparer.OrdinalIgnoreCase);
 
     private static object? _professionsIcon;
@@ -50,6 +53,9 @@ public sealed partial class SyncViewModel : ObservableObject
     private static object? _guildRosterIcon;
 
     private bool _isReloading;
+    private bool _reloadAgain;
+    private Task _reload = Task.CompletedTask;
+    private GeneratedFile _generatedFile = new(null, false);
 
     private object ProfessionsIcon => _professionsIcon ??= Asset("Professions.png");
 
@@ -59,9 +65,14 @@ public sealed partial class SyncViewModel : ObservableObject
 
     private object Asset(string fileName) => _main.Platform.ImageFromAsset(fileName, null);
 
-    public SyncViewModel(MainViewModel main)
+    public SyncViewModel(MainViewModel main, ILogger logger)
     {
         _main = main;
+        _watchers = new SavedVariablesWatcherSet(
+            $"{StewardSavedVariables.AddonName}.lua",
+            _ => _main.SavedVariablesWrittenAsync().LogFailures(logger, "Pushing saved variables"),
+            main.Platform,
+            logger);
         _main.CharacterSyncRows.CollectionChanged += (_, _) =>
         {
             SyncCharacterPushRows();
@@ -80,7 +91,7 @@ public sealed partial class SyncViewModel : ObservableObject
             }
             else if (e.PropertyName == nameof(MainViewModel.SelectedInstall))
             {
-                _ = ReloadAsync();
+                ReloadAsync().LogFailures(logger, "Reloading saved variables");
             }
             else if (e.PropertyName == nameof(MainViewModel.SelectedGuild))
             {
@@ -88,6 +99,8 @@ public sealed partial class SyncViewModel : ObservableObject
             }
         };
     }
+
+    public void Dispose() => _watchers.Dispose();
 
     public MainViewModel Main => _main;
 
@@ -150,18 +163,14 @@ public sealed partial class SyncViewModel : ObservableObject
         }
     }
 
-    public bool SubtitleRunningVisibility => _main.SelectedInstall is { } install
-        && SavedVariablesFreshness.AwaitsReload(
-            install.Install.FlavourPath,
-            File.Exists(GeneratedFilePath) ? File.GetLastWriteTimeUtc(GeneratedFilePath) : null,
-            install.Client);
+    public bool SubtitleRunningVisibility => _main.SelectedInstall?.Client is not null && _generatedFile.AwaitsReload;
 
     public string GeneratedFilePath => _main.SelectedInstall is { } install
         ? StewardSyncFile.PathFor(install.AddOnsPath)
         : "";
 
-    public string GeneratedFileStatus => File.Exists(GeneratedFilePath)
-        ? $" · written {Relative(File.GetLastWriteTime(GeneratedFilePath))}"
+    public string GeneratedFileStatus => _generatedFile.WrittenUtc is { } written
+        ? $" · written {Relative(written.ToLocalTime())}"
         : " · not written yet, readable in game after /reload";
 
     public bool GeneratedFileErrorVisibility => GeneratedFileError is not null;
@@ -180,16 +189,33 @@ public sealed partial class SyncViewModel : ObservableObject
     {
         if (_isReloading)
         {
-            return Task.CompletedTask;
+            _reloadAgain = true;
+            return _reload;
         }
 
         _isReloading = true;
+        return _reload = ReloadUntilCurrentAsync();
+    }
+
+    private async Task ReloadUntilCurrentAsync()
+    {
         try
         {
-            IsUnreachable = !_main.IsApiReachable;
-            WatchSavedVariables();
+            SyncInstallFiles? files;
+            WowInstallViewModel? install;
+            do
+            {
+                _reloadAgain = false;
+                IsUnreachable = !_main.IsApiReachable;
+                _watchers.Sync(_main.Installs.Select(watched => watched.FlavourPath));
+                install = _main.SelectedInstall is { } selected && _main.Installs.Contains(selected) ? selected : null;
+                var (read, client) = (install?.Install, install?.Client);
+                files = read is null ? null : await Task.Run(() => ReadFiles(read, client)).ConfigureAwait(true);
+            }
+            while (_reloadAgain);
 
-            var fresh = _main.Installs.Where(install => install == _main.SelectedInstall).Select(Build).ToList();
+            _generatedFile = files?.Generated ?? new GeneratedFile(null, false);
+            IReadOnlyList<SyncInstallViewModel> fresh = install is null || files is null ? [] : [Build(install, files)];
             if (fresh.Select(view => view.Shape).SequenceEqual(Installs.Select(view => view.Shape)))
             {
                 for (var i = 0; i < fresh.Count; i++)
@@ -208,7 +234,6 @@ public sealed partial class SyncViewModel : ObservableObject
 
             SyncCharacterPushRows();
             Recompute();
-            return Task.CompletedTask;
         }
         finally
         {
@@ -216,26 +241,35 @@ public sealed partial class SyncViewModel : ObservableObject
         }
     }
 
-    private void WatchSavedVariables()
+    private sealed record SyncInstallFiles(bool AddonMissing, SavedVariablesSnapshot? Snapshot, string? ReadError, bool IsGuildDataWritten, GeneratedFile Generated);
+
+    private sealed record GeneratedFile(DateTime? WrittenUtc, bool AwaitsReload);
+
+    private SyncInstallFiles ReadFiles(WowInstall install, WowClientProcess? client)
     {
-        var current = _main.Installs.Select(install => install.FlavourPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in _watchers.Keys.Where(path => !current.Contains(path)).ToList())
+        SavedVariablesSnapshot? snapshot = null;
+        string? readError = null;
+        try
         {
-            _watchers[path].Dispose();
-            _watchers.Remove(path);
+            snapshot = MainViewModel.ReadStewardSavedVariables(install.FlavourPath, install.ProductCode);
+        }
+        catch (FormatException ex)
+        {
+            readError = ex.Message;
         }
 
-        foreach (var install in _main.Installs.Where(install => !_watchers.ContainsKey(install.FlavourPath)))
-        {
-            var watcher = SavedVariablesWatcher.TryCreate(
-                install.FlavourPath,
-                $"{StewardSavedVariables.AddonName}.lua",
-                () => _main.Platform.TryEnqueue(() => _ = _main.SavedVariablesWrittenAsync()));
-            if (watcher is not null)
-            {
-                _watchers[install.FlavourPath] = watcher;
-            }
-        }
+        return new SyncInstallFiles(
+            !LocalAddons.IsAddon(install.AddOnsPath, StewardSavedVariables.AddonName),
+            snapshot,
+            readError,
+            _main.IsGuildDataWritten(install.FlavourPath, install.AddOnsPath),
+            ReadGeneratedFile(install, client));
+    }
+
+    private static GeneratedFile ReadGeneratedFile(WowInstall install, WowClientProcess? client)
+    {
+        DateTime? written = new FileInfo(StewardSyncFile.PathFor(install.AddOnsPath)) is { Exists: true } file ? file.LastWriteTimeUtc : null;
+        return new GeneratedFile(written, SavedVariablesFreshness.AwaitsReload(install.FlavourPath, written, client));
     }
 
     private void SyncCharacterPushRows()
@@ -267,24 +301,21 @@ public sealed partial class SyncViewModel : ObservableObject
     public async Task WriteGeneratedFileAsync(WowInstall? installed = null)
     {
         GeneratedFileError = await (installed is null ? _main.SyncFileAsync() : _main.RestoreSyncFileAfterInstallAsync(installed)).ConfigureAwait(true);
+        if (_main.SelectedInstall is { Install: var install, Client: var client } selected)
+        {
+            var generated = await Task.Run(() => ReadGeneratedFile(install, client)).ConfigureAwait(true);
+            if (_main.SelectedInstall == selected)
+            {
+                _generatedFile = generated;
+            }
+        }
+
         Recompute();
     }
 
-    private SyncInstallViewModel Build(WowInstallViewModel install)
+    private SyncInstallViewModel Build(WowInstallViewModel install, SyncInstallFiles files)
     {
-        var addonMissing = !LocalAddons.IsAddon(install.AddOnsPath, StewardSavedVariables.AddonName);
-
-        SavedVariablesSnapshot? snapshot = null;
-        string? readError = null;
-        try
-        {
-            snapshot = MainViewModel.ReadStewardSavedVariables(install.FlavourPath, install.Install.ProductCode);
-        }
-        catch (FormatException ex)
-        {
-            readError = ex.Message;
-        }
-
+        var snapshot = files.Snapshot;
         var isStale = SavedVariablesFreshness.Judge(snapshot, install.Client) == Freshness.Stale;
         var exportedAt = Relative(SavedVariablesFreshness.LastWrite(snapshot));
         var sourceFile = SourceFile(snapshot);
@@ -295,9 +326,9 @@ public sealed partial class SyncViewModel : ObservableObject
             FlavourPath = install.FlavourPath,
             ClientVersion = install.ClientVersion,
             IsClientRunning = install.IsClientRunning,
-            AddonMissing = addonMissing,
+            AddonMissing = files.AddonMissing,
             ExportState = snapshot?.ExportState ?? SyncExportState.NoFile,
-            ReadError = readError,
+            ReadError = files.ReadError,
             OutdatedProfessions = snapshot?.OutdatedProfessions ?? 0,
         };
 
@@ -370,7 +401,7 @@ public sealed partial class SyncViewModel : ObservableObject
         view.ApplyExpansion(_expansionChoices.GetValueOrDefault(install.FlavourPath));
         view.ExpansionChosen = (flavourPath, expanded) => _expansionChoices[flavourPath] = expanded;
 
-        var written = _main.IsGuildDataWritten(install.FlavourPath, install.AddOnsPath);
+        var written = files.IsGuildDataWritten;
         var directory = _main.LastDirectory;
         var officerDirectory = _main.HasStewardFeature ? directory : null;
         if (_main.HasRosterFeature || _main.HasStewardFeature)
@@ -511,7 +542,7 @@ public sealed partial class SyncViewModel : ObservableObject
     [RelayCommand]
     private async Task RefreshAsync()
     {
-        // AsyncRelayCommand never reports IsRunning for a task that completes synchronously, which ReloadAsync does against local files.
+        // AsyncRelayCommand never reports IsRunning for a task that completes synchronously, which ReloadAsync does with no install selected.
         await Task.Yield();
         await ReloadAsync().ConfigureAwait(true);
     }

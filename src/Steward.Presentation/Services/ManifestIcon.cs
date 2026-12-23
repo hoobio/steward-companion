@@ -7,9 +7,9 @@ namespace Steward.App.Services;
 
 public static class ManifestIcon
 {
-    private static readonly ConcurrentDictionary<string, Task> Refreshes = new(StringComparer.OrdinalIgnoreCase);
     private const int DisplayPixels = 36;
-    private static readonly ConcurrentDictionary<(string Path, DateTime Stamp), object> Decoded = new();
+    private static readonly ConcurrentDictionary<Uri, string> CachePaths = new();
+    private static readonly ConcurrentDictionary<Uri, Task<byte[]?>> Refreshes = new();
 
     public static HttpClient Http { get; set; } = new();
 
@@ -28,48 +28,59 @@ public static class ManifestIcon
         ArgumentNullException.ThrowIfNull(cacheKey);
         ArgumentNullException.ThrowIfNull(source);
 
-        var path = Path.Combine(CacheFolder, string.Join('_', cacheKey.Split(Path.GetInvalidFileNameChars())) + ".png");
         if (!source.IsFile)
         {
-            Refreshes.GetOrAdd(cacheKey, _ => Task.Run(() => RefreshAsync(source, path)));
+            CachePaths[source] = Path.Combine(CacheFolder, string.Join('_', cacheKey.Split(Path.GetInvalidFileNameChars())) + ".png");
+        }
+
+        return platform.ImageFromUri(source, DisplayPixels);
+    }
+
+    public static async Task<byte[]?> ReadCachedAsync(Uri source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        if ((source.IsFile ? source.LocalPath : CachePaths.GetValueOrDefault(source)) is not { } path)
+        {
+            return null;
         }
 
         try
         {
-            var key = (path, File.GetLastWriteTimeUtc(path));
-            if (!Decoded.TryGetValue(key, out var bitmap))
-            {
-                bitmap = platform.ImageFromBytes(File.ReadAllBytes(path), DisplayPixels, () => Decoded.TryRemove(key, out _));
-                Decoded[key] = bitmap;
-            }
-
-            return bitmap;
+            return await File.ReadAllBytesAsync(path).ConfigureAwait(false);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return platform.ImageFromUri(source, DisplayPixels);
+            return null;
         }
     }
 
-    private static async Task RefreshAsync(Uri source, string path)
+    public static Task<byte[]?> RefreshOnceAsync(Uri source) =>
+        CachePaths.TryGetValue(source, out var path) ? Refreshes.GetOrAdd(source, _ => RefreshAsync(source, path)) : Task.FromResult<byte[]?>(null);
+
+    private static async Task<byte[]?> RefreshAsync(Uri source, string path)
     {
+        byte[]? bytes = null;
         try
         {
             using var response = await Http.GetAsync(source).ConfigureAwait(false);
             // A Static Web App fallback answers a missing path with index.html and a 200.
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) != true)
             {
-                return;
+                return null;
             }
 
+            bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
             Directory.CreateDirectory(CacheFolder);
             var temp = path + ".tmp";
-            await File.WriteAllBytesAsync(temp, await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false)).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(temp, bytes).ConfigureAwait(false);
             File.Move(temp, path, overwrite: true);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException)
         {
             Debug.WriteLine($"Icon refresh for {source} failed: {ex.Message}");
         }
+
+        return bytes;
     }
 }

@@ -83,20 +83,47 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
 
     public string ExportDescription => Status ?? (SelectedAccount is null ? NoAccountMessage : ExportDescriptionText);
 
+    private Task _accountsRefresh = Task.CompletedTask;
+    private int _accountsGeneration;
+
     public void RefreshAccounts()
     {
+        _accountsRefresh = RefreshAccountsAsync();
+        _accountsRefresh.LogFailures(_logger, "Listing World of Warcraft accounts");
+    }
+
+    private async Task RefreshAccountsAsync()
+    {
+        var generation = ++_accountsGeneration;
+        List<ForeverCopyAccount> accounts = [];
+        if (_main.SelectedInstall is { IsMissing: false, Install: var install })
+        {
+            try
+            {
+                accounts = await Task.Run(() => ForeverCopy.Accounts(install)).ConfigureAwait(true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.Warn(ex, $"Could not list the World of Warcraft accounts in {install.FlavourPath}");
+            }
+        }
+
+        if (generation != _accountsGeneration || accounts.Select(Describe).SequenceEqual(Accounts.Select(Describe)))
+        {
+            return;
+        }
+
         var previous = SelectedAccount?.Folder;
         Accounts.Clear();
-        if (_main.SelectedInstall is { IsMissing: false } install)
+        foreach (var account in accounts)
         {
-            foreach (var account in ForeverCopy.Accounts(install.Install))
-            {
-                Accounts.Add(account);
-            }
+            Accounts.Add(account);
         }
 
         SelectedAccount = Accounts.FirstOrDefault(account => string.Equals(account.Folder, previous, StringComparison.OrdinalIgnoreCase)) ?? Accounts.FirstOrDefault();
     }
+
+    private static string Describe(ForeverCopyAccount account) => $"{account.Folder}|{account.FoundIn}|{string.Join(',', account.Characters)}";
 
     public bool CanExport => !IsBusy && SelectedAccount is not null;
 
@@ -105,6 +132,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanExport))]
     private async Task ExportAsync()
     {
+        await _accountsRefresh.ConfigureAwait(true);
         if (_main.SelectedInstall is not { } install || SelectedAccount is not { } account)
         {
             return;
@@ -115,6 +143,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
 
     public async Task OpenAsync(AddonRowViewModel row)
     {
+        await _accountsRefresh.ConfigureAwait(true);
         if (_main.SelectedInstall is not { } install || SelectedAccount is not { } account)
         {
             await ReportAsync(NoAccountMessage).ConfigureAwait(true);
@@ -269,7 +298,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
         SettingsImportPayload payload;
         try
         {
-            payload = ParseLink(text);
+            payload = await Task.Run(() => ParseLink(text)).ConfigureAwait(true);
         }
         catch (FormatException ex)
         {
@@ -281,22 +310,21 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
         SettingsImportSession session;
         if (payload.Account is { } boundAccount)
         {
-            var install = _main.Installs.FirstOrDefault(candidate => !candidate.IsMissing
-                && candidate.Install.ProductCode == payload.Product
-                && Directory.Exists(AddonSettings.AccountFolder(candidate.FlavourPath, boundAccount)));
+            var candidates = _main.Installs.Where(candidate => !candidate.IsMissing && candidate.Install.ProductCode == payload.Product).ToList();
+            var install = await Task.Run(() => candidates.Find(candidate => Directory.Exists(AddonSettings.AccountFolder(candidate.FlavourPath, boundAccount)))).ConfigureAwait(true);
             if (install is null)
             {
                 await ReportAsync($"No World of Warcraft install here has the account {boundAccount}").ConfigureAwait(true);
                 return;
             }
 
-            if (IsRunning(install.Install))
+            if (await Task.Run(() => IsRunning(install.Install)).ConfigureAwait(true))
             {
                 await ReportAsync(AddonSettings.RunningMessage).ConfigureAwait(true);
                 return;
             }
 
-            session = new SettingsImportSession(payload, [install], install, PreviewAsync);
+            session = new SettingsImportSession(payload, [install], install, PreviewAsync, _logger);
         }
         else
         {
@@ -307,7 +335,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
                 return;
             }
 
-            session = new SettingsImportSession(payload, installs, installs.Contains(_main.SelectedInstall!) ? _main.SelectedInstall : installs[0], PreviewAsync);
+            session = new SettingsImportSession(payload, installs, installs.Contains(_main.SelectedInstall!) ? _main.SelectedInstall : installs[0], PreviewAsync, _logger);
         }
 
         await session.Loading.ConfigureAwait(true);
@@ -317,7 +345,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
             return;
         }
 
-        if (IsRunning(target.Install.Install))
+        if (await Task.Run(() => IsRunning(target.Install.Install)).ConfigureAwait(true))
         {
             await ReportAsync(AddonSettings.RunningMessage).ConfigureAwait(true);
             return;
@@ -328,7 +356,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
         _main.ShowLocalInfoBanner(
             $"Imported {applied} {(applied == 1 ? "change" : "changes")} to {target.Account} on {target.Install.Label}. The game reads them at the next login.",
             actionLabel: "Export again",
-            action: () => _ = ExportGuardedAsync(target.Install, target.Account));
+            action: () => ExportGuardedAsync(target.Install, target.Account).LogFailures(_logger, "Addon settings export"));
     }
 
     private bool IsUnboundTarget(WowInstallViewModel install) =>
@@ -339,7 +367,7 @@ public sealed partial class AddonSettingsViewModel : ObservableObject
     private async Task<SettingsImportTarget> PreviewAsync(SettingsImportPayload payload, WowInstallViewModel install, string account)
     {
         var (settings, sources) = await LoadAsync(install, account).ConfigureAwait(true);
-        var preview = IsRunning(install.Install)
+        var preview = await Task.Run(() => IsRunning(install.Install)).ConfigureAwait(true)
             ? new SettingsImport(payload.Product, account, [new SettingsImportItem { Addon = settings.TitleOf(SettingsAccount.CoreGlobal), Page = "", Label = install.Label, Status = SettingsImportStatus.Refused, Reason = AddonSettings.RunningMessage }])
             : await Task.Run(() => AddonSettingsImport.Preview(payload, settings, sources)).ConfigureAwait(true);
         _logger.Info($"Addon settings import for {install.FlavourPath}: {preview.Items.Count(item => item.Status == SettingsImportStatus.Ready)} ready, "
@@ -408,14 +436,19 @@ public sealed partial class SettingsImportSession : ObservableObject
 {
     private readonly SettingsImportPayload _payload;
     private readonly Func<SettingsImportPayload, WowInstallViewModel, string, Task<SettingsImportTarget>> _preview;
+    private readonly ILogger _logger;
     private int _generation;
+    private int _accountsLoad;
+    private Task _previewing = Task.CompletedTask;
 
     internal SettingsImportSession(
         SettingsImportPayload payload,
         IReadOnlyList<WowInstallViewModel> installs,
         WowInstallViewModel? selected,
-        Func<SettingsImportPayload, WowInstallViewModel, string, Task<SettingsImportTarget>> preview)
+        Func<SettingsImportPayload, WowInstallViewModel, string, Task<SettingsImportTarget>> preview,
+        ILogger logger)
     {
+        _logger = logger;
         _payload = payload;
         _preview = preview;
         Installs = installs;
@@ -445,9 +478,29 @@ public sealed partial class SettingsImportSession : ObservableObject
     [ObservableProperty]
     public partial bool IsLoading { get; private set; }
 
-    partial void OnSelectedInstallChanged(WowInstallViewModel? value)
+    partial void OnSelectedInstallChanged(WowInstallViewModel? value) => Loading = LoadAccountsAsync(value);
+
+    private async Task LoadAccountsAsync(WowInstallViewModel? value)
     {
-        var accounts = value is null ? new List<ForeverCopyAccount>() : ForeverCopy.Accounts(value.Install);
+        var load = ++_accountsLoad;
+        _generation++;
+        IsLoading = value is not null;
+        Current = null;
+        List<ForeverCopyAccount> accounts = [];
+        try
+        {
+            accounts = value is null ? [] : await Task.Run(() => ForeverCopy.Accounts(value.Install)).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.Warn(ex, $"Could not list the World of Warcraft accounts in {value!.FlavourPath}");
+        }
+
+        if (load != _accountsLoad)
+        {
+            return;
+        }
+
         if (_payload.Account is { } bound && !accounts.Any(account => string.Equals(account.Folder, bound, StringComparison.OrdinalIgnoreCase)))
         {
             accounts.Add(new ForeverCopyAccount(bound, []));
@@ -464,6 +517,8 @@ public sealed partial class SettingsImportSession : ObservableObject
         {
             SelectedAccount = account;
         }
+
+        await _previewing.ConfigureAwait(true);
     }
 
     partial void OnSelectedAccountChanged(ForeverCopyAccount? value) => Recompute();
@@ -476,11 +531,11 @@ public sealed partial class SettingsImportSession : ObservableObject
         Current = null;
         if (SelectedInstall is not { } install || SelectedAccount is not { } account)
         {
-            Loading = Task.CompletedTask;
+            Loading = _previewing = Task.CompletedTask;
             return;
         }
 
-        Loading = Run();
+        Loading = _previewing = Run();
 
         async Task Run()
         {

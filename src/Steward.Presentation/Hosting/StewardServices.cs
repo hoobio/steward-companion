@@ -90,7 +90,8 @@ public static class StewardServices
             StringComparer.OrdinalIgnoreCase));
         builder.Services.AddSingleton(sp => new AppStateStore(
             [.. sp.GetRequiredService<IReadOnlyList<ManagedAddon>>().Select(a => a.Id)],
-            Path.Combine(dataFolder, "state.json")));
+            Path.Combine(dataFolder, "state.json"),
+            sp.GetRequiredService<ILogger<AppStateStore>>()));
         builder.Services.AddSingleton(sp => new StewardClient(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("Steward"),
             baseUrl,

@@ -4,6 +4,8 @@ using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
+using Microsoft.Extensions.Logging;
+
 using Steward.App.Services;
 using Steward.Core;
 
@@ -310,9 +312,13 @@ public sealed partial class RestedXpInstallViewModel : ObservableObject
     {
         if (!_isLoading)
         {
-            _ = _choiceChanged(this);
+            _choiceChanged(this).LogFailures(Logger, "Guide choice");
         }
     }
+
+    internal ILogger? Logger { get; init; }
+
+    internal int SyncGeneration { get; set; }
 
     public Task ResyncAsync() => _choiceChanged(this);
 }
@@ -329,7 +335,8 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     private readonly RestedXpService _service;
     private readonly Func<bool> _hasGuidesFeature;
     private readonly IUiPlatform _platform;
-    private readonly Dictionary<string, SavedVariablesWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ILogger? _logger;
+    private readonly SavedVariablesWatcherSet _watchers;
     private static readonly TimeSpan PendingSignInLifetime = TimeSpan.FromMinutes(10);
 
     private bool _catalogueFailed;
@@ -337,8 +344,10 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
     private RestedXpPendingSignIn? _pendingSignIn;
     private DateTimeOffset _pendingSince;
 
-    public RestedXpViewModel(RestedXpService service, Func<bool> hasGuidesFeature, IUiPlatform platform)
+    public RestedXpViewModel(RestedXpService service, Func<bool> hasGuidesFeature, IUiPlatform platform, ILogger? logger = null)
     {
+        _logger = logger;
+        _watchers = new SavedVariablesWatcherSet(StewardGuidesSavedVariables.FileName, Confirm, platform, logger);
         _service = service;
         _hasGuidesFeature = hasGuidesFeature;
         _platform = platform;
@@ -478,7 +487,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             var card = Guides.FirstOrDefault(g => string.Equals(g.FlavourPath, install.FlavourPath, StringComparison.OrdinalIgnoreCase));
             if (card is null)
             {
-                card = new RestedXpInstallViewModel(install.Install, OnChoiceChangedAsync, _platform, OnForcedChangedAsync);
+                card = new RestedXpInstallViewModel(install.Install, OnChoiceChangedAsync, _platform, OnForcedChangedAsync) { Logger = _logger };
                 LoadProducts(card);
                 Guides.Add(card);
             }
@@ -491,51 +500,10 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             card.AddonReleasedAt = addon?.ReleasedAt;
         }
 
-        SyncWatchers();
+        _watchers.Sync(_hasGuidesFeature() ? Guides.Select(card => card.FlavourPath) : []);
     }
 
-    public void Dispose()
-    {
-        foreach (var watcher in _watchers.Values)
-        {
-            watcher.Dispose();
-        }
-
-        _watchers.Clear();
-    }
-
-    private void SyncWatchers()
-    {
-        if (!_hasGuidesFeature())
-        {
-            foreach (var watcher in _watchers.Values)
-            {
-                watcher.Dispose();
-            }
-
-            _watchers.Clear();
-            return;
-        }
-
-        foreach (var gone in _watchers.Keys.Where(path => !Guides.Any(g => string.Equals(g.FlavourPath, path, StringComparison.OrdinalIgnoreCase))).ToList())
-        {
-            _watchers[gone].Dispose();
-            _watchers.Remove(gone);
-        }
-
-        foreach (var card in Guides.Where(g => !_watchers.ContainsKey(g.FlavourPath)))
-        {
-            var flavourPath = card.FlavourPath;
-            var watcher = SavedVariablesWatcher.TryCreate(
-                flavourPath,
-                StewardGuidesSavedVariables.FileName,
-                () => _platform.TryEnqueue(() => Confirm(flavourPath)));
-            if (watcher is not null)
-            {
-                _watchers[flavourPath] = watcher;
-            }
-        }
-    }
+    public void Dispose() => _watchers.Dispose();
 
     public async Task RefreshSessionAsync()
     {
@@ -808,7 +776,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             card.IsSessionActive = false;
         }
 
-        _ = TryAutoSignInAsync();
+        TryAutoSignInAsync().LogFailures(_logger, "RestedXP automatic sign-in");
     }
 
     private async Task OnChoiceChangedAsync(RestedXpInstallViewModel card)
@@ -857,6 +825,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         }
 
         var rows = card.SelectedRows;
+        card.SyncGeneration++;
         try
         {
             var sync = _service.SyncAsync(card.Install, card.SelectedProducts, CancellationToken.None, force);
@@ -877,7 +846,7 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
             }
 
             card.WrittenAt = _service.WrittenAt(card.Install);
-            Confirm(card);
+            await ConfirmAsync(card).ConfigureAwait(true);
         }
         catch (RestedXpSessionExpiredException)
         {
@@ -898,18 +867,25 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         var card = Guides.FirstOrDefault(g => string.Equals(g.FlavourPath, flavourPath, StringComparison.OrdinalIgnoreCase));
         if (card is not null)
         {
-            Confirm(card);
+            ConfirmAsync(card).LogFailures(_logger, $"Confirming guides in {flavourPath}");
         }
     }
 
-    private void Confirm(RestedXpInstallViewModel card)
+    private async Task ConfirmAsync(RestedXpInstallViewModel card)
     {
         if (IsPreview || !_hasGuidesFeature())
         {
             return;
         }
 
-        var results = _service.Confirm(card.Install, card.SelectedProducts);
+        var generation = card.SyncGeneration;
+        var products = card.SelectedProducts;
+        var results = await Task.Run(() => _service.Confirm(card.Install, products)).ConfigureAwait(true);
+        if (generation != card.SyncGeneration)
+        {
+            return;
+        }
+
         foreach (var row in card.SelectedRows.Where(row => row.State is GuideRowState.InGame or GuideRowState.Written))
         {
             if (results.TryGetValue(row.ProductName, out var result))

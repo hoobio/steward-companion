@@ -14,7 +14,13 @@ public sealed class ForcedGuidesTests : IDisposable
 
     private readonly string _root = Directory.CreateTempSubdirectory("steward-forced-").FullName;
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    private AppStateStore? _store;
+
+    public void Dispose()
+    {
+        _store?.Dispose();
+        Directory.Delete(_root, recursive: true);
+    }
 
     [Fact]
     public void A_forced_guide_is_allowed_and_forced_where_it_was_not()
@@ -102,11 +108,16 @@ public sealed class ForcedGuidesTests : IDisposable
         Assert.Equal([(Retail, true), (Retail, false)], calls);
     }
 
-    private RestedXpService NewService() => new(
-        new RestedXpClient(new HttpClient(), "https://account.test", "https://guides.test"),
-        new StewardClient(new HttpClient(), "https://api.test", "Steward/1.0.0 (test)"),
-        new AppStateStore([], Path.Combine(_root, "state.json")),
-        new Dictionary<string, string[]> { ["wowf"] = ["Forever"], ["wow"] = [""] },
-        Path.Combine(_root, "guides"),
-        NullLogger<RestedXpService>.Instance);
+    private RestedXpService NewService()
+    {
+        _store?.Dispose();
+        _store = new AppStateStore([], Path.Combine(_root, "state.json"));
+        return new(
+            new RestedXpClient(new HttpClient(), "https://account.test", "https://guides.test"),
+            new StewardClient(new HttpClient(), "https://api.test", "Steward/1.0.0 (test)"),
+            _store,
+            new Dictionary<string, string[]> { ["wowf"] = ["Forever"], ["wow"] = [""] },
+            Path.Combine(_root, "guides"),
+            NullLogger<RestedXpService>.Instance);
+    }
 }

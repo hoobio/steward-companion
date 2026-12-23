@@ -105,6 +105,27 @@ public sealed class LocalAddonsTests : IDisposable
     }
 
     [Fact]
+    public void Probes_LockedToc_ReturnNothingRatherThanThrow()
+    {
+        WriteAddon("Locked", "## Title: Locked\n## X-Curse-Project-ID: 1\n");
+
+        using var lockHandle = File.Open(Path.Combine(_addOnsPath, "Locked", "Locked.toc"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        Assert.Null(LocalAddons.Read(_addOnsPath, "Locked", 16001));
+        Assert.Null(LocalAddons.ReadDeclaredIds(_addOnsPath, "Locked", 16001));
+        Assert.True(LocalAddons.IsAddon(_addOnsPath, "Locked"));
+    }
+
+    [Fact]
+    public void FlavourTocs_PathThatIsNotAFolder_IsEmpty()
+    {
+        var file = Path.Combine(_addOnsPath, "Plain");
+        File.WriteAllText(file, "");
+
+        Assert.Empty(LocalAddons.FlavourTocs(file, "Plain"));
+    }
+
+    [Fact]
     public void Scan_StripsColourCodesFromTitle()
     {
         WriteAddon("Colourful", "## Title: |cff00ccffColourful|r Addon\n");

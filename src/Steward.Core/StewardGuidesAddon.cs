@@ -77,6 +77,15 @@ public static partial class StewardGuidesAddon
             throw new InvalidOperationException($"refusing to write a path containing a WTF segment: {folder}");
         }
 
+        lock (AddOnsFolder.WriteLock(addOnsPath))
+        {
+            return WriteLocked(folder, lua, guides, generation, force);
+        }
+    }
+
+    private static StewardGuidesWriteResult WriteLocked(
+        string folder, string lua, IReadOnlyList<(string Name, string Text, string? Tag, long UpdatedAt)> guides, long generation, bool force)
+    {
         var tocPath = Path.Combine(folder, $"{FolderName}.toc");
         if (!File.Exists(tocPath) || !File.ReadAllLines(tocPath).Contains(TitleLine, StringComparer.Ordinal))
         {
@@ -89,9 +98,7 @@ public static partial class StewardGuidesAddon
             return existing;
         }
 
-        var tempPath = guidesPath + ".tmp";
-        File.WriteAllBytes(tempPath, Encoding.UTF8.GetBytes(lua));
-        File.Move(tempPath, guidesPath, overwrite: true);
+        FileRetry.Short().Replace(guidesPath, Encoding.UTF8.GetBytes(lua));
         return new StewardGuidesWriteResult(StewardGuidesWriteOutcome.Written, generation);
     }
 

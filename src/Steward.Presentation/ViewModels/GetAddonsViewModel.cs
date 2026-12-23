@@ -81,7 +81,7 @@ public sealed partial class GetAddonsViewModel : ObservableObject
         _searchCts?.Cancel();
         _searchCts?.Dispose();
         _searchCts = new CancellationTokenSource();
-        _ = DebouncedSearchAsync(value.Trim(), _searchCts.Token);
+        DebouncedSearchAsync(value.Trim(), _searchCts.Token).LogFailures(_logger, "Addon search");
     }
 
     private async Task DebouncedSearchAsync(string query, CancellationToken cancellationToken)

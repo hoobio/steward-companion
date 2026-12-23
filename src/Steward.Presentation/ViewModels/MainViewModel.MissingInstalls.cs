@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.Input;
 
+using Steward.App.Services;
 using Steward.Core;
 using Steward.Core.Diagnostics;
 
@@ -19,14 +20,11 @@ public sealed partial class MainViewModel
         ? $"Steward cannot find {install.FlavourPath}. Remove the install, or restore the folder and refresh."
         : "";
 
-    private void DetectMissingInstalls()
+    private async Task DetectMissingInstallsAsync()
     {
-        var report = MissingInstalls.Detect(
-            _stateStore.Load(),
-            DateTimeOffset.Now,
-            Directory.Exists,
-            InstallVolume.IsPresent);
-        _stateStore.Save(report.State);
+        var state = _stateStore.Load();
+        var report = await Task.Run(() => MissingInstalls.Detect(state, DateTimeOffset.Now, Directory.Exists, InstallVolume.IsPresent)).ConfigureAwait(true);
+        _stateStore.Update(current => current with { MissingSince = report.State.MissingSince });
 
         foreach (var path in report.DueForRemoval)
         {
@@ -37,10 +35,12 @@ public sealed partial class MainViewModel
         _missingInstalls = new HashSet<string>(report.Missing.Except(report.DueForRemoval, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
     }
 
-    private void DropVanishedInstalls()
+    private async Task DropVanishedInstallsAsync()
     {
         var added = _stateStore.Load().AddedInstalls;
-        foreach (var install in Installs.Where(install => !added.Contains(install.FlavourPath, StringComparer.OrdinalIgnoreCase) && !Directory.Exists(install.FlavourPath)).ToList())
+        var found = Installs.Where(install => !added.Contains(install.FlavourPath, StringComparer.OrdinalIgnoreCase)).ToList();
+        var vanished = await Task.Run(() => found.Where(install => !Directory.Exists(install.FlavourPath)).ToList()).ConfigureAwait(true);
+        foreach (var install in vanished.Where(Installs.Contains))
         {
             _logger.Info($"Dropping install {install.FlavourPath}: its folder no longer exists");
             DetachInstall(install);
@@ -49,24 +49,20 @@ public sealed partial class MainViewModel
         SyncCharacterSyncRows();
     }
 
-    private void ApplyMissingInstalls()
+    private async Task ApplyMissingInstallsAsync()
     {
-        DetectMissingInstalls();
-        DropVanishedInstalls();
+        await DetectMissingInstallsAsync().ConfigureAwait(true);
+        await DropVanishedInstallsAsync().ConfigureAwait(true);
 
         var state = _stateStore.Load();
-        foreach (var install in Installs.ToList())
+        var products = _supportedProducts;
+        var changed = Installs.Where(install => install.IsMissing != _missingInstalls.Contains(install.FlavourPath)).ToList();
+        var rebuilds = await Task.Run(() => changed.ConvertAll(install => (Install: install, Rebuilt: install.IsMissing
+            ? WowInstalls.FromFlavourPath(install.FlavourPath, products, state.InstallProducts)
+            : WowInstalls.MissingFromPath(install.FlavourPath, products, state.InstallProducts)))).ConfigureAwait(true);
+        foreach (var (install, rebuilt) in rebuilds)
         {
-            var missing = _missingInstalls.Contains(install.FlavourPath);
-            if (install.IsMissing == missing)
-            {
-                continue;
-            }
-
-            var rebuilt = missing
-                ? WowInstalls.MissingFromPath(install.FlavourPath, _supportedProducts, state.InstallProducts)
-                : WowInstalls.FromFlavourPath(install.FlavourPath, _supportedProducts, state.InstallProducts);
-            if (rebuilt is not null)
+            if (rebuilt is not null && Installs.Contains(install))
             {
                 ReplaceInstall(install, rebuilt);
             }
@@ -112,11 +108,8 @@ public sealed partial class MainViewModel
                 $"{install.Label}'s folder no longer exists.",
                 id,
                 "Remove",
-                () => _ = ConfirmRemoveInstallAsync(path),
-                () => _stateStore.Save(_stateStore.Load() with
-                {
-                    DismissedBanners = new Dictionary<string, int>(_stateStore.Load().DismissedBanners ?? [], StringComparer.Ordinal) { [episode] = 0 },
-                }));
+                () => ConfirmRemoveInstallAsync(path).LogFailures(_logger, $"Removing install {path}"),
+                () => RecordBannerDismissed(episode));
         }
 
         RefreshBanners();

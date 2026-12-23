@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.Input;
 
+using Steward.App.Services;
 using Steward.Core;
 using Steward.Core.Diagnostics;
 
@@ -12,6 +13,8 @@ public sealed partial class MainViewModel
 
     public Func<ForeverCopyPlan, Func<IReadOnlyDictionary<string, string?>, Task<ForeverCopyPlan>>, Func<bool, bool, bool, bool, IReadOnlyDictionary<string, string?>, Task>, Task>? ShowForeverCopyDialog { get; set; }
 
+    private int _foreverBannerCheck;
+
     private WowInstallViewModel? BetaInstall => PresentInstalls.FirstOrDefault(install => install.Install.ProductCode == ForeverLaunch.BetaProduct);
 
     public bool SyncFromBetaVisibility =>
@@ -21,8 +24,21 @@ public sealed partial class MainViewModel
     private Task SyncFromBetaAsync() =>
         SelectedInstall is { } live ? OpenForeverCopyAsync(live.Install) : Task.CompletedTask;
 
-    private void ApplyForeverBanners()
+    private async Task ApplyForeverBannersAsync()
     {
+        var check = ++_foreverBannerCheck;
+        var beta = BetaInstall?.Install;
+        var lives = Installs.Select(install => install.Install).Where(install => install.ProductCode == ForeverLaunch.LiveProduct && !install.IsMissing).ToList();
+        var (battleNet, accountLive, legacyName) = await Task.Run(() =>
+        {
+            var live = beta is null ? null : lives.FirstOrDefault(install => ForeverCopy.NeedsAccountMigration(beta, install));
+            return (BattleNet.Launcher(), live, live is null ? null : ForeverCopy.FirstLegacyAccount(live));
+        }).ConfigureAwait(true);
+        if (check != _foreverBannerCheck)
+        {
+            return;
+        }
+
         var state = _stateStore.Load();
         var hintShown = _localBanners.Any(banner => banner.Id == ForeverInstallBannerId);
         var hintWanted = ForeverInstallPreview || (BetaInstall is not null
@@ -30,16 +46,12 @@ public sealed partial class MainViewModel
             && !(state.DismissedBanners ?? []).ContainsKey(ForeverInstallBannerId));
         if (hintWanted && !hintShown)
         {
-            var battleNet = BattleNet.Launcher();
             ShowLocalInfoBanner(
                 "Install World of Warcraft: Forever",
                 ForeverInstallBannerId,
                 "Open Battle.net",
                 battleNet is null ? null : () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(battleNet) { UseShellExecute = true }),
-                ForeverInstallPreview ? null : () => _stateStore.Save(_stateStore.Load() with
-                {
-                    DismissedBanners = new Dictionary<string, int>(_stateStore.Load().DismissedBanners ?? [], StringComparer.Ordinal) { [ForeverInstallBannerId] = 0 },
-                }),
+                ForeverInstallPreview ? null : () => RecordBannerDismissed(ForeverInstallBannerId),
                 "The live client is now in the Battle.net app as \"Stress Test\". Install it to start managing your addons.");
         }
         else if (!hintWanted && hintShown)
@@ -48,26 +60,24 @@ public sealed partial class MainViewModel
             RefreshBanners();
         }
 
-        var accountLive = BetaInstall is { } accountBeta
-            ? Installs.Select(install => install.Install).FirstOrDefault(install => install.ProductCode == ForeverLaunch.LiveProduct && !install.IsMissing
-                && ForeverCopy.NeedsAccountMigration(accountBeta.Install, install))
-            : null;
         var accountBannerId = accountLive is null ? null : AccountNamesBannerId(accountLive.FlavourPath);
         var accountDismissed = accountBannerId is not null && (state.DismissedBanners ?? []).ContainsKey(accountBannerId);
-        _localBanners.RemoveAll(banner => banner.Id.StartsWith(AccountNamesBannerPrefix, StringComparison.Ordinal) && (accountDismissed || banner.Id != accountBannerId));
+        if (_localBanners.RemoveAll(banner => banner.Id.StartsWith(AccountNamesBannerPrefix, StringComparison.Ordinal) && (accountDismissed || banner.Id != accountBannerId)) > 0)
+        {
+            RefreshBanners();
+        }
+
         if (accountLive is not null && !accountDismissed && !_localBanners.Any(banner => banner.Id == accountBannerId))
         {
-            var name = ForeverCopy.FirstLegacyAccount(accountLive);
             ShowLocalInfoBanner(
                 "Choose a beta account for your Forever settings",
                 accountBannerId,
                 "Sync from beta",
-                () => _ = OpenForeverCopyAsync(accountLive),
+                () => OpenForeverCopyAsync(accountLive).LogFailures(_logger, "Sync from beta"),
                 () => RecordBannerDismissed(accountBannerId!),
-                $"Forever uses your classic account name ({name}), which the beta does not. Sync from the beta and choose which beta account to copy to {name}.");
+                $"Forever uses your classic account name ({legacyName}), which the beta does not. Sync from the beta and choose which beta account to copy to {legacyName}.");
         }
 
-        RefreshBanners();
         OnPropertyChanged(nameof(SyncFromBetaVisibility));
     }
 
@@ -75,11 +85,8 @@ public sealed partial class MainViewModel
 
     private static string AccountNamesBannerId(string livePath) => AccountNamesBannerPrefix + livePath;
 
-    private void RecordBannerDismissed(string id)
-    {
-        var state = _stateStore.Load();
-        _stateStore.Save(state with { DismissedBanners = new Dictionary<string, int>(state.DismissedBanners ?? [], StringComparer.Ordinal) { [id] = 0 } });
-    }
+    private void RecordBannerDismissed(string id) => _stateStore.Update(state =>
+        state with { DismissedBanners = new Dictionary<string, int>(state.DismissedBanners ?? [], StringComparer.Ordinal) { [id] = 0 } });
 
     private const string ForeverCopyClientRunning = "Close World of Warcraft first. Steward cannot copy from the beta while the game is running.";
 
@@ -91,9 +98,10 @@ public sealed partial class MainViewModel
         }
     }
 
-    private string? ForeverCopyRefusal(WowInstallViewModel beta, WowInstall live)
+    private async Task<string?> ForeverCopyRefusalAsync(WowInstallViewModel beta, WowInstall live)
     {
-        if (WowClient.IsRunning(beta.Install) || WowClient.IsRunning(live))
+        var clients = await Task.Run(WowClient.Snapshot).ConfigureAwait(true);
+        if (WowClient.Find(beta.Install, clients) is not null || WowClient.Find(live, clients) is not null)
         {
             return ForeverCopyClientRunning;
         }
@@ -110,7 +118,7 @@ public sealed partial class MainViewModel
             return;
         }
 
-        if (ForeverCopyRefusal(beta, live) is { } refusal)
+        if (await ForeverCopyRefusalAsync(beta, live).ConfigureAwait(true) is { } refusal)
         {
             StatusMessage = refusal;
             return;
@@ -153,7 +161,7 @@ public sealed partial class MainViewModel
 
     private async Task RunForeverCopyAsync(WowInstallViewModel beta, WowInstall live, IReadOnlyList<string> managed, bool addons, bool savedVariables, bool settings, bool clientSettings, IReadOnlyDictionary<string, string?> accountMap)
     {
-        if (ForeverCopyRefusal(beta, live) is { } refusal)
+        if (await ForeverCopyRefusalAsync(beta, live).ConfigureAwait(true) is { } refusal)
         {
             StatusMessage = refusal;
             return;
@@ -176,25 +184,30 @@ public sealed partial class MainViewModel
 
         _logger.Info($"Forever copy done: {result.Copied} copied, {result.Updated} updated, {result.SavedVariablesFiles} saved variable file(s), {result.SettingsFiles} settings file(s), {result.ClientSettings} graphics and sound setting(s), {result.Failures} failure(s)");
         var catalogue = _addons.Concat(_addonCatalogue ?? []).ToList();
-        _stateStore.Save(ForeverCopy.CarryState(
-            _stateStore.Load(),
+        var versionType = CurseForgeVersionType(live);
+        var present = await Task.Run(() => (Directory.Exists(live.AddOnsPath) ? Directory.EnumerateDirectories(live.AddOnsPath) : [])
+            .Select(path => Path.GetFileName(path))
+            .Where(folder => LocalAddons.IsAddon(live.AddOnsPath, folder))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase)).ConfigureAwait(true);
+        _stateStore.Update(state => ForeverCopy.CarryState(
+            state,
             beta.FlavourPath,
             live.FlavourPath,
-            CurseForgeVersionType(live),
-            folder => LocalAddons.IsAddon(live.AddOnsPath, folder),
+            versionType,
+            present.Contains,
             id => catalogue.FirstOrDefault(addon => string.Equals(addon.Id, id, StringComparison.OrdinalIgnoreCase))?.FolderName));
         if (accountMap.Values.Any(target => target is not null && ForeverCopy.IsLegacyAccountName(target)) && result.SavedVariablesFiles + result.SettingsFiles > 0)
         {
             RecordBannerDismissed(AccountNamesBannerId(live.FlavourPath));
         }
 
-        ApplyForeverBanners();
+        await ApplyForeverBannersAsync().ConfigureAwait(true);
 
         if (Installs.FirstOrDefault(install => string.Equals(install.FlavourPath, live.FlavourPath, StringComparison.OrdinalIgnoreCase)) is { } liveInstall)
         {
             ReplaceInstall(liveInstall, liveInstall.Install, liveInstall.IsAddedByUser);
             RecomputeSummary();
-            _ = ProbeAddedProviderAddonsAsync(ProviderAddons(live.FlavourPath));
+            ProbeAddedProviderAddonsAsync(ProviderAddons(live.FlavourPath)).LogFailures(_logger, "Checking copied addons");
         }
 
         var parts = new[]

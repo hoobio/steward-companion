@@ -80,6 +80,11 @@ public sealed partial class App : Application
         var platform = new AvaloniaPlatform();
         _host = BuildHost(platform, StewardServices.DefaultDataFolder);
         desktop.Exit += (_, _) => _host.Dispose();
+        if (OperatingSystem.IsWindows())
+        {
+            // Avalonia 12.2.2 throws on a WM_QUERYENDSESSION that arrives while it shuts down; detached, MainWindow.OnWndProc alone quits for one.
+            desktop.Startup += (_, _) => (desktop as IDisposable)?.Dispose();
+        }
 
         var logger = _host.Services.GetRequiredService<ILogger<App>>();
         logger.Info($"Steward {AppInfo.StoreDisplayVersion ?? MainViewModel.InstalledVersion} starting ({AppInfo.BuildName}, {RuntimeInformation.OSDescription}, {RuntimeInformation.ProcessArchitecture})");
@@ -87,7 +92,10 @@ public sealed partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             logger.Crit(e.ExceptionObject as Exception, "Unhandled AppDomain exception");
         TaskScheduler.UnobservedTaskException += (_, e) =>
-            logger.Crit(e.Exception, "Unobserved task exception");
+        {
+            logger.Err(e.Exception, "Unobserved task exception");
+            e.SetObserved();
+        };
         Avalonia.Logging.Logger.Sink = new AvaloniaLogSink(_host.Services.GetRequiredService<ILogger<AvaloniaLogSink>>());
         _host.Services.GetRequiredService<AppStateStore>().IsReadOnly = AppInfo.IsScreenshot;
 
@@ -208,7 +216,7 @@ public sealed partial class App : Application
         _ = initializing.ContinueWith(_ => Dispatcher.UIThread.Post(window.TrimIfHidden), TaskScheduler.Default);
         if (OperatingSystem.IsWindows() && !AppInfo.IsWine)
         {
-            new UiWatchdog(window, _host.Services.GetRequiredService<ILogger<UiWatchdog>>()).Start();
+            new UiWatchdog(window, _host.Services.GetRequiredService<AppStateStore>(), _host.Services.GetRequiredService<ILogger<UiWatchdog>>()).Start();
         }
 
         if (coordination.Link is { } link)

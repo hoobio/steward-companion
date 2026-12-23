@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.Input;
 
 using Steward.App.Services;
 using Steward.Core;
+using Steward.Core.Diagnostics;
 
 using Microsoft.Extensions.Logging;
 
@@ -44,8 +45,8 @@ public sealed partial class LocalAddonRowViewModel : ObservableObject, IAddonTab
         IsKeptLocal = isKeptLocal;
         OutOfDateTip = outOfDateTip;
         InitialsColor = InitialsTile.Color(addon.FolderName);
-        _ = LoadIconAsync();
-        _ = LoadLastUpdatedAsync();
+        LoadIconAsync().LogFailures(logger, $"Icon load for {addon.FolderName}");
+        LoadLastUpdatedAsync().LogFailures(logger, $"Last updated lookup for {addon.FolderName}");
     }
 
     [ObservableProperty]
@@ -118,7 +119,11 @@ public sealed partial class LocalAddonRowViewModel : ObservableObject, IAddonTab
 
     public bool ExtraFoldersVisibility => _addon.FoldedFolders.Count > 0;
 
-    public string Version => _addon.Version ?? "";
+    public string Version => IsRemoving ? "Uninstalling" : _addon.Version ?? "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Version))]
+    public partial bool IsRemoving { get; private set; }
 
     public string? OutOfDateTip { get; }
 
@@ -151,17 +156,19 @@ public sealed partial class LocalAddonRowViewModel : ObservableObject, IAddonTab
     [RelayCommand]
     private void ToggleHidden()
     {
-        var state = _stateStore.Load();
-        if (IsHidden)
+        _stateStore.Update(state =>
         {
-            state.HiddenAddons.RemoveAll(id => string.Equals(id, HiddenId, StringComparison.OrdinalIgnoreCase));
-        }
-        else
-        {
-            state.HiddenAddons.Add(HiddenId);
-        }
+            if (IsHidden)
+            {
+                state.HiddenAddons.RemoveAll(id => string.Equals(id, HiddenId, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                state.HiddenAddons.Add(HiddenId);
+            }
 
-        _stateStore.Save(state);
+            return state;
+        });
         IsHidden = !IsHidden;
     }
 
@@ -190,12 +197,26 @@ public sealed partial class LocalAddonRowViewModel : ObservableObject, IAddonTab
             return;
         }
 
-        var outcome = await AddonRecycler.RecycleFoldersAsync(_install.AddOnsPath, all, () => WowClient.IsRunning(_install)).ConfigureAwait(true);
-        FailureMessage = outcome.Failure;
-        LeftFolders = outcome.Left;
-        if (outcome.Moved.Count > 0)
+        IsRemoving = true;
+        FailureMessage = null;
+        try
         {
-            _removed(this);
+            var outcome = await AddonRecycler.RecycleFoldersAsync(_install.AddOnsPath, all).ConfigureAwait(true);
+            FailureMessage = outcome.Failure;
+            LeftFolders = outcome.Left;
+            if (outcome.Moved.Count > 0)
+            {
+                _removed(this);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn(ex, $"Uninstall of {_addon.FolderName} from {_install.AddOnsPath} failed");
+            FailureMessage = $"Uninstall failed: {ex.Message}";
+        }
+        finally
+        {
+            IsRemoving = false;
         }
     }
 

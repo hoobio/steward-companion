@@ -52,6 +52,7 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
     private int _scanGeneration;
     private LocalAddonRowViewModel? _failedUninstall;
     private bool _rescanAfterBusy;
+    private bool _requiredQueued;
 
     public WowInstallViewModel(
         WowInstall install,
@@ -248,6 +249,20 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
         RefreshRequired();
     }
 
+    private void QueueRefreshRequired()
+    {
+        if (_requiredQueued)
+        {
+            return;
+        }
+
+        _requiredQueued = _platform.TryEnqueue(() =>
+        {
+            _requiredQueued = false;
+            RefreshRequired();
+        });
+    }
+
     private void RefreshRequired()
     {
         foreach (var row in AddonRows)
@@ -258,16 +273,16 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void RefreshClientRunning(IReadOnlyList<(string FileName, WowClientProcess Process)>? clients = null)
+    public void RefreshClientRunning(IReadOnlyList<(string FileName, WowClientProcess Process)> clients)
     {
-        var client = WowClient.Find(Install, clients ?? WowClient.Snapshot());
+        var client = WowClient.Find(Install, clients);
         if (client?.ProcessId != Client?.ProcessId)
         {
             StopWatching();
             if (client is not null)
             {
                 _watchCts = new CancellationTokenSource();
-                _ = WatchExitAsync(client.ProcessId, _watchCts.Token);
+                WatchExitAsync(client.ProcessId, _watchCts.Token).LogFailures(_logger, $"Client exit watch for {FlavourPath}");
             }
         }
 
@@ -349,13 +364,15 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var state = _stateStore.Load();
-        foreach (var row in found)
+        _stateStore.Update(state =>
         {
-            AddonGroups.Offer(state, row.Key);
-        }
+            foreach (var row in found)
+            {
+                AddonGroups.Offer(state, row.Key);
+            }
 
-        _stateStore.Save(state);
+            return state;
+        });
         foreach (var row in found)
         {
             row.IsOffered = true;
@@ -374,21 +391,31 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
         {
             var excluded = _excludedFolders(this, "");
             var identify = _isCurseForgeEnabled();
-            var scanned = HasGameVersion
-                ? await Task.Run(() => LocalAddons.Scan(AddOnsPath, excluded, _logger, TocFile.InterfaceNumber(ClientVersion))).ConfigureAwait(false)
-                : [];
+            var rows = AddonRows.Where(row => !row.IsBusy).Select(row => (Row: row, Generation: row.InstalledGeneration)).ToList();
+            var (scanned, installed, hasGoneProviders) = await Task.Run(() =>
+            {
+                var state = _stateStore.Load();
+                return (
+                    HasGameVersion ? LocalAddons.Scan(AddOnsPath, excluded, _logger, TocFile.InterfaceNumber(ClientVersion)) : [],
+                    rows.ConvertAll(entry => (entry.Row, entry.Generation, Files: entry.Row.ReadInstalled(state))),
+                    (state.ProviderAddons.GetValueOrDefault(FlavourPath) ?? []).Any(record => !LocalAddons.IsAddon(AddOnsPath, record.FolderName)));
+            }).ConfigureAwait(false);
             var identified = HasGameVersion && identify ? await _identifyProviderAddons(this, scanned).ConfigureAwait(false) : [];
             await OnUiThreadAsync(() =>
             {
                 if (generation == _scanGeneration)
                 {
-                    foreach (var row in AddonRows.Where(row => !row.IsBusy))
+                    foreach (var (row, readAt, files) in installed.Where(entry => !entry.Row.IsBusy))
                     {
-                        row.RefreshInstalledVersion();
+                        row.ApplyInstalled(readAt, files);
                     }
 
                     OfferInstalledSubAddons();
-                    _reconcileProviderAddons(this, []);
+                    if (hasGoneProviders)
+                    {
+                        _reconcileProviderAddons(this, []);
+                    }
+
                     ApplyLocalScan(generation, scanned, identified);
                 }
             }).ConfigureAwait(false);
@@ -399,15 +426,18 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void ShowAsLocal(ProviderAddonRecord record)
+    public async Task ShowAsLocalAsync(ProviderAddonRecord record)
     {
         if (IsMissing || !HasGameVersion)
         {
             return;
         }
 
-        var scanned = LocalAddons.Scan(AddOnsPath, _excludedFolders(this, ""), _logger, TocFile.InterfaceNumber(ClientVersion));
-        ApplyLocalScan(Interlocked.Increment(ref _scanGeneration), scanned, [.. LocalRows.SelectMany(row => row.Matches), record]);
+        var generation = Interlocked.Increment(ref _scanGeneration);
+        var excluded = _excludedFolders(this, "");
+        var scanned = await Task.Run(() => LocalAddons.Scan(AddOnsPath, excluded, _logger, TocFile.InterfaceNumber(ClientVersion))).ConfigureAwait(true);
+        ApplyLocalScan(generation, scanned, [.. LocalRows.SelectMany(row => row.Matches), record]);
+        await RescanLocalAsync().ConfigureAwait(true);
     }
 
     private Task OnUiThreadAsync(Action action)
@@ -477,7 +507,7 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
                     OnLocalRemoved,
                     matches,
                     match is not null && kept.Contains(CurseForgeAddons.KeptLocalKey(FlavourPath, match)),
-                    row => _ = AdoptAsync(row.Matches),
+                    row => Adopt(row.Matches),
                     _platform,
                     _logger);
         }).ToList();
@@ -519,7 +549,9 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<LocalAddonRowViewModel> AdoptableRows => [.. LocalRows.Where(row => row.CanAdopt && !row.IsHidden)];
 
-    public void AdoptAll() => _ = AdoptAsync([.. AdoptableRows.SelectMany(row => row.Matches)]);
+    public void AdoptAll() => Adopt([.. AdoptableRows.SelectMany(row => row.Matches)]);
+
+    private void Adopt(IReadOnlyList<ProviderAddonRecord> matches) => AdoptAsync(matches).LogFailures(_logger, $"Adopting addons on {FlavourPath}");
 
     public void KeepAllLocal()
     {
@@ -529,16 +561,18 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var state = _stateStore.Load();
-        foreach (var key in rows.Select(row => CurseForgeAddons.KeptLocalKey(FlavourPath, row.Match!)).Distinct(StringComparer.OrdinalIgnoreCase))
+        _stateStore.Update(state =>
         {
-            if (!state.KeptLocalAddons.Contains(key, StringComparer.OrdinalIgnoreCase))
+            foreach (var key in rows.Select(row => CurseForgeAddons.KeptLocalKey(FlavourPath, row.Match!)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                state.KeptLocalAddons.Add(key);
+                if (!state.KeptLocalAddons.Contains(key, StringComparer.OrdinalIgnoreCase))
+                {
+                    state.KeptLocalAddons.Add(key);
+                }
             }
-        }
 
-        _stateStore.Save(state);
+            return state;
+        });
         foreach (var row in LocalRows.Where(row => rows.Any(adoptable => adoptable.Match!.Id == row.Match?.Id)))
         {
             row.IsKeptLocal = true;
@@ -553,11 +587,14 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var state = _stateStore.Load();
         var keys = records.Select(record => CurseForgeAddons.KeptLocalKey(FlavourPath, record)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (state.KeptLocalAddons.RemoveAll(keys.Contains) > 0)
+        if (_stateStore.Load().KeptLocalAddons.Any(keys.Contains))
         {
-            _stateStore.Save(state);
+            _stateStore.Update(state =>
+            {
+                state.KeptLocalAddons.RemoveAll(keys.Contains);
+                return state;
+            });
         }
 
         _logger.Info($"Adopting {string.Join(", ", records.Select(record => record.Id))} on {FlavourPath}");
@@ -645,12 +682,13 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var clients = await Task.Run(WowClient.Snapshot, cancellationToken).ConfigureAwait(true);
         if (cancellationToken.IsCancellationRequested)
         {
             return;
         }
 
-        RefreshClientRunning();
+        RefreshClientRunning(clients);
         _clientExited(this);
     }
 
@@ -663,7 +701,7 @@ public sealed partial class WowInstallViewModel : ObservableObject, IDisposable
 
         if (e.PropertyName == nameof(AddonRowViewModel.InstalledVersion))
         {
-            RefreshRequired();
+            QueueRefreshRequired();
             // A scan while another row is still extracting would identify its half-written folders.
             if (IsAnyRowBusy)
             {

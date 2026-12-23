@@ -1,16 +1,28 @@
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using System.Text.Json;
+
+using Microsoft.Extensions.Logging;
+
+using Steward.Core.Diagnostics;
 
 namespace Steward.Core;
 
-public sealed class AppStateStore
+public sealed class AppStateStore : IDisposable
 {
     private readonly IReadOnlyList<string> _addonIds;
     private readonly string _path;
+    private readonly ILogger? _logger;
 
-    public AppStateStore(IReadOnlyList<string> addonIds, string? path = null)
+    public AppStateStore(IReadOnlyList<string> addonIds, string? path = null, ILogger<AppStateStore>? logger = null)
     {
         _addonIds = addonIds;
         _path = path ?? Path.Combine(LocalData.Folder, "state.json");
+        _logger = logger;
+        _files = [CharacterSyncPath, ProviderAddonsPath, JourneyUploadsPath, _path];
+        _written = new (byte[]?, FileStamp)[_files.Length];
+        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
     }
 
     public static string Key(string flavourPath, string addonId) => $"{flavourPath}|{addonId}";
@@ -30,9 +42,29 @@ public sealed class AppStateStore
 
     private string JourneyUploadsPath => Path.Combine(Path.GetDirectoryName(_path)!, "journey_uploads.json");
 
+    private const int FlushAttempts = 20;
+    private const int LoadAttempts = 5;
+    private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan FlushPoll = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan LastRetryDelay = TimeSpan.FromSeconds(5);
+
+    internal static bool FlushesOnSaveByDefault { get; set; }
+
+    internal bool FlushesOnSave { get; set; } = FlushesOnSaveByDefault;
+
     private readonly Lock _cacheLock = new();
     private AppState? _cached;
-    private (FileStamp State, FileStamp CharacterSync, FileStamp ProviderAddons, FileStamp JourneyUploads) _cachedStamp;
+
+    // Taken after _cacheLock and never held during disk access, so a stalled write blocks neither Load nor Save.
+    private readonly object _writeLock = new();
+    private readonly object _retrySignal = new();
+    private readonly string[] _files;
+    private readonly (byte[]? Hash, FileStamp Stamp)[] _written;
+    private byte[][]? _pending;
+    private FileStamp[] _diskStamps = [];
+    private bool _writing;
+    private int _failures;
 
     private readonly record struct FileStamp(DateTime LastWriteUtc, long Length);
 
@@ -40,14 +72,61 @@ public sealed class AppStateStore
     {
         lock (_cacheLock)
         {
-            var stamp = (Stamp(_path), Stamp(CharacterSyncPath), Stamp(ProviderAddonsPath), Stamp(JourneyUploadsPath));
-            if (_cached is null || stamp != _cachedStamp)
+            if (!HasPendingWrite)
             {
-                _cached = Normalise(WithJourneyUploads(WithProviderAddons(WithCharacterSync(LoadState()))));
-                _cachedStamp = stamp;
+                ReloadIfChanged();
             }
 
-            return Normalise(_cached, resolveFolders: false);
+            return Normalise(_cached!, resolveFolders: false);
+        }
+    }
+
+    private bool HasPendingWrite
+    {
+        get
+        {
+            lock (_writeLock)
+            {
+                return _pending is not null;
+            }
+        }
+    }
+
+    private void SetDiskStamps(FileStamp[] stamps)
+    {
+        lock (_writeLock)
+        {
+            _diskStamps = stamps;
+        }
+    }
+
+    private FileStamp[] ReadStamps() => [.. _files.Select(Stamp)];
+
+    private void ReloadIfChanged()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var stamps = ReadStamps();
+                if (_cached is null || !stamps.AsSpan().SequenceEqual(_diskStamps))
+                {
+                    _cached = Normalise(WithJourneyUploads(WithProviderAddons(WithCharacterSync(LoadState()))));
+                    SetDiskStamps(stamps);
+                }
+
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && (_cached is not null || attempt < LoadAttempts))
+            {
+                if (_cached is not null)
+                {
+                    _logger?.Warn(ex, $"Could not reread {_path}, keeping the state in memory");
+                    return;
+                }
+
+                Thread.Sleep(FirstRetryDelay);
+            }
         }
     }
 
@@ -209,10 +288,12 @@ public sealed class AppStateStore
         HiddenAddons = [.. state.HiddenAddons ?? []],
         RestedXpGuides = new Dictionary<string, RestedXpGuideRecord>(state.RestedXpGuides ?? [], StringComparer.OrdinalIgnoreCase),
         RestedXpGuideChoices = MergeGuideChoices(state),
-        RestedXpForcedGuides = new Dictionary<string, List<string>>(state.RestedXpForcedGuides ?? [], StringComparer.OrdinalIgnoreCase),
+        RestedXpForcedGuides = (state.RestedXpForcedGuides ?? []).ToDictionary(
+            entry => entry.Key, entry => entry.Value?.ToList()!, StringComparer.OrdinalIgnoreCase),
         RestedXpGuidesGeneration = new Dictionary<string, long>(state.RestedXpGuidesGeneration ?? [], StringComparer.OrdinalIgnoreCase),
         GuildRosterSync = new Dictionary<string, string>(state.GuildRosterSync ?? [], StringComparer.OrdinalIgnoreCase),
-        PersonAvatars = new Dictionary<string, Dictionary<string, string>>(state.PersonAvatars ?? [], StringComparer.OrdinalIgnoreCase),
+        PersonAvatars = (state.PersonAvatars ?? []).ToDictionary(
+            entry => entry.Key, entry => entry.Value is null ? null! : new Dictionary<string, string>(entry.Value, entry.Value.Comparer), StringComparer.OrdinalIgnoreCase),
         CharacterSync = new Dictionary<string, CharacterPushRecord>(state.CharacterSync ?? [], StringComparer.OrdinalIgnoreCase),
         CharacterSyncBatches = new Dictionary<string, CharacterSyncBatch>(state.CharacterSyncBatches ?? [], StringComparer.OrdinalIgnoreCase),
         InstallLabels = (state.InstallLabels ?? [])
@@ -301,41 +382,189 @@ public sealed class AppStateStore
         ArgumentNullException.ThrowIfNull(state);
         lock (_cacheLock)
         {
+            var cached = MigrateDevelopChannel(SeedLegacyChannel(Normalise(state, resolveFolders: false), _addonIds));
             if (IsReadOnly)
             {
-                _cached = state;
-                _cachedStamp = (Stamp(_path), Stamp(CharacterSyncPath), Stamp(ProviderAddonsPath), Stamp(JourneyUploadsPath));
+                _cached = cached;
+                if (!HasPendingWrite)
+                {
+                    SetDiskStamps(ReadStamps());
+                }
+
                 return;
             }
 
-            try
+            var contents = Serialise(state);
+            _cached = cached;
+            lock (_writeLock)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                // Kept out of state.json: an older build sharing that file rewrites it without the keys it does not know.
-                WriteAtomically(CharacterSyncPath, JsonSerializer.Serialize(
-                    new CharacterSyncState(state.CharacterSync ?? [], state.CharacterSyncBatches ?? []),
-                    CompanionJsonContext.Default.CharacterSyncState));
-                WriteAtomically(ProviderAddonsPath, JsonSerializer.Serialize(
-                    new ProviderAddonsState(state.ProviderAddons ?? []),
-                    CompanionJsonContext.Default.ProviderAddonsState));
-                WriteAtomically(JourneyUploadsPath, JsonSerializer.Serialize(
-                    new JourneyUploadsState(state.JourneyUploads ?? []),
-                    CompanionJsonContext.Default.JourneyUploadsState));
-                WriteAtomically(_path, JsonSerializer.Serialize(
-                    state with { CharacterSync = null!, CharacterSyncBatches = null!, ProviderAddons = null!, JourneyUploads = null! },
-                    CompanionJsonContext.Default.AppState));
+                _pending = contents;
+                if (!_writing)
+                {
+                    _writing = true;
+                    new Thread(WritePending) { IsBackground = true, Name = "State writer" }.Start();
+                }
             }
-            finally
+        }
+
+        if (FlushesOnSave)
+        {
+            Flush();
+        }
+    }
+
+    public void Update(Func<AppState, AppState> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        lock (_cacheLock)
+        {
+            Save(change(Load()));
+        }
+    }
+
+    public void Flush() => Flush(FlushTimeout);
+
+    public void Flush(TimeSpan timeout)
+    {
+        var started = Stopwatch.StartNew();
+        lock (_writeLock)
+        {
+            var failures = _failures;
+            while (_pending is not null && _failures - failures < FlushAttempts && started.Elapsed < timeout)
             {
-                _cached = null;
+                lock (_retrySignal)
+                {
+                    Monitor.PulseAll(_retrySignal);
+                }
+
+                Monitor.Wait(_writeLock, FlushPoll);
             }
         }
     }
 
-    private static void WriteAtomically(string path, string contents)
+    public void Dispose()
     {
-        var temporaryPath = $"{path}.tmp";
-        File.WriteAllText(temporaryPath, contents);
-        File.Move(temporaryPath, path, overwrite: true);
+        FlushesOnSave = true;
+        AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+        Flush();
+    }
+
+    private void OnProcessExit(object? sender, EventArgs e) => Flush();
+
+    private static byte[][] Serialise(AppState state) =>
+    [
+        // Kept out of state.json: an older build sharing that file rewrites it without the keys it does not know.
+        JsonSerializer.SerializeToUtf8Bytes(
+            new CharacterSyncState(state.CharacterSync ?? [], state.CharacterSyncBatches ?? []),
+            CompanionJsonContext.Default.CharacterSyncState),
+        JsonSerializer.SerializeToUtf8Bytes(
+            new ProviderAddonsState(state.ProviderAddons ?? []),
+            CompanionJsonContext.Default.ProviderAddonsState),
+        JsonSerializer.SerializeToUtf8Bytes(
+            new JourneyUploadsState(state.JourneyUploads ?? []),
+            CompanionJsonContext.Default.JourneyUploadsState),
+        JsonSerializer.SerializeToUtf8Bytes(
+            state with { CharacterSync = null!, CharacterSyncBatches = null!, ProviderAddons = null!, JourneyUploads = null! },
+            CompanionJsonContext.Default.AppState),
+    ];
+
+    private void WritePending()
+    {
+        byte[][]? failed = null;
+        var delay = FirstRetryDelay;
+        while (true)
+        {
+            byte[][] contents;
+            lock (_writeLock)
+            {
+                contents = _pending!;
+            }
+
+            try
+            {
+                WriteChanged(contents);
+            }
+            catch (Exception ex)
+            {
+                if (!ReferenceEquals(failed, contents))
+                {
+                    _logger?.Warn(ex, $"Could not write every state file beside {_path}, retrying");
+                    failed = contents;
+                    delay = FirstRetryDelay;
+                }
+
+                lock (_writeLock)
+                {
+                    _failures++;
+                }
+
+                lock (_retrySignal)
+                {
+                    Monitor.Wait(_retrySignal, delay);
+                }
+
+                delay = delay * 2 < LastRetryDelay ? delay * 2 : LastRetryDelay;
+                continue;
+            }
+
+            lock (_writeLock)
+            {
+                if (ReferenceEquals(_pending, contents))
+                {
+                    _pending = null;
+                    _diskStamps = [.. _written.Select(file => file.Stamp)];
+                    _writing = false;
+                    Monitor.PulseAll(_writeLock);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void WriteChanged(byte[][] contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        Exception? first = null;
+        var main = _files.Length - 1;
+        var mainMayHoldTheOnlyCopy = false;
+        for (var i = 0; i < _files.Length; i++)
+        {
+            if (i == main && mainMayHoldTheOnlyCopy)
+            {
+                break;
+            }
+
+            try
+            {
+                WriteIfChanged(i, contents[i]);
+            }
+            catch (Exception ex)
+            {
+                first ??= ex;
+                // An older build kept the side files' data in state.json, and this process's first write of it drops that.
+                mainMayHoldTheOnlyCopy |= i != main && _written[main].Hash is null && File.Exists(_path) && !File.Exists(_files[i]);
+            }
+        }
+
+        if (first is not null)
+        {
+            ExceptionDispatchInfo.Throw(first);
+        }
+    }
+
+    private void WriteIfChanged(int index, byte[] contents)
+    {
+        var hash = SHA256.HashData(contents);
+        if (_written[index].Hash is { } written && written.AsSpan().SequenceEqual(hash) && _written[index].Stamp == Stamp(_files[index]))
+        {
+            return;
+        }
+
+        var temporaryPath = $"{_files[index]}.tmp";
+        File.WriteAllBytes(temporaryPath, contents);
+        // Taken before the move, which keeps it, so another process's later write still shows as a change.
+        var stamp = Stamp(temporaryPath);
+        File.Move(temporaryPath, _files[index], overwrite: true);
+        _written[index] = (hash, stamp);
     }
 }

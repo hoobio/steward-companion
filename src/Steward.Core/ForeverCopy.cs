@@ -1,6 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
+
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Steward.Core;
 
@@ -171,35 +174,36 @@ public static partial class ForeverCopy
         ArgumentNullException.ThrowIfNull(live);
         ArgumentNullException.ThrowIfNull(failed);
         var plan = Plan(beta, live, managedFolders, accountMap);
+        var retry = new FileRetry(FileRetry.InstallBudget);
         int copied = 0, updated = 0, failures = 0;
         if (addons)
         {
-            lock (AddonUpdater.AddOnsWriteLock)
+            foreach (var folder in plan.NewFolders)
             {
-                foreach (var folder in plan.NewFolders)
+                if (Attempt(Path.Combine(live.AddOnsPath, folder), failed, () => CopyNewFolder(beta.AddOnsPath, live.AddOnsPath, folder)))
                 {
-                    if (Attempt(Path.Combine(live.AddOnsPath, folder), failed, () => CopyNewFolder(Path.Combine(beta.AddOnsPath, folder), Path.Combine(live.AddOnsPath, folder))))
-                    {
-                        copied++;
-                    }
-                    else
-                    {
-                        failures++;
-                    }
+                    copied++;
                 }
-
-                foreach (var folder in plan.UpdatedFolders)
+                else
                 {
-                    var source = Path.Combine(beta.AddOnsPath, folder);
-                    var target = Path.Combine(live.AddOnsPath, folder);
+                    failures++;
+                }
+            }
+
+            foreach (var folder in plan.UpdatedFolders)
+            {
+                var source = Path.Combine(beta.AddOnsPath, folder);
+                var target = Path.Combine(live.AddOnsPath, folder);
+                AddOnsFolder.WithBothLocks(beta.AddOnsPath, live.AddOnsPath, () =>
+                {
                     var files = NewerFiles(source, target).ToList();
-                    var failedFiles = files.Count(file => !Attempt(Path.Combine(target, file), failed, () => CopyFile(Path.Combine(source, file), Path.Combine(target, file))));
+                    var failedFiles = files.Count(file => !Attempt(Path.Combine(target, file), failed, () => CopyFile(Path.Combine(source, file), Path.Combine(target, file), retry)));
                     failures += failedFiles;
                     if (failedFiles < files.Count)
                     {
                         updated++;
                     }
-                }
+                });
             }
         }
 
@@ -210,7 +214,7 @@ public static partial class ForeverCopy
                 var target = LiveAccountFile(live, plan.AccountMap, file)!;
                 return !Attempt(target, failed, () =>
                 {
-                    CopyFile(Path.Combine(Account(beta), file), target);
+                    CopyFile(Path.Combine(Account(beta), file), target, retry);
                     if (accountData)
                     {
                         StampAccountData(target);
@@ -283,9 +287,7 @@ public static partial class ForeverCopy
         }
 
         lines.AddRange(changes.Where(change => !replaced.Contains(change.Key)).Select(change => $"SET {change.Key} \"{change.Value}\""));
-        var temp = path + ".steward-copy";
-        File.WriteAllText(temp, string.Concat(lines.Select(line => line + "\r\n")));
-        File.Move(temp, path, overwrite: true);
+        FileRetry.Short().Replace(path, Encoding.UTF8.GetBytes(string.Concat(lines.Select(line => line + "\r\n"))));
         return changes.Count;
     }
 
@@ -450,9 +452,7 @@ public static partial class ForeverCopy
         }
 
         MD5.HashData(File.ReadAllBytes(file)).CopyTo(slots, AccountDataSlots[Path.GetFileName(file)] * 24);
-        var temp = path + ".steward-copy";
-        File.WriteAllBytes(temp, slots);
-        File.Move(temp, path, overwrite: true);
+        FileRetry.Short().Replace(path, slots);
     }
 
     private static IEnumerable<string> NewerFiles(string sourceRoot, string targetRoot) =>
@@ -465,33 +465,39 @@ public static partial class ForeverCopy
     private static bool IsNewer(string source, string target) =>
         !File.Exists(target) || File.GetLastWriteTimeUtc(target) < File.GetLastWriteTimeUtc(source);
 
-    private static void CopyFile(string source, string target)
+    private static void CopyFile(string source, string target, FileRetry retry)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        File.Copy(source, target, overwrite: true);
+        retry.Run(() =>
+        {
+            FileRetry.ClearReadOnly(target);
+            File.Copy(source, target, overwrite: true);
+        });
     }
 
-    private static void CopyNewFolder(string source, string target)
+    private static void CopyNewFolder(string betaAddOns, string liveAddOns, string folder)
     {
-        var staging = target + ".steward-copy";
-        try
+        var source = Path.Combine(betaAddOns, folder);
+        var target = Path.Combine(liveAddOns, folder);
+        var retry = new FileRetry(FileRetry.InstallBudget);
+        using var staging = AddOnsStaging.Create(liveAddOns);
+        var staged = Directory.CreateDirectory(Path.Combine(staging.Incoming, folder)).FullName;
+        lock (AddOnsFolder.WriteLock(betaAddOns))
         {
             foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
             {
-                CopyFile(file, Path.Combine(staging, Path.GetRelativePath(source, file)));
+                CopyFile(file, Path.Combine(staged, Path.GetRelativePath(source, file)), retry);
             }
-
-            Directory.CreateDirectory(staging);
-            Directory.Move(staging, target);
         }
-        catch
+
+        lock (AddOnsFolder.WriteLock(liveAddOns))
         {
-            if (Directory.Exists(staging))
+            if (Directory.Exists(target))
             {
-                Directory.Delete(staging, recursive: true);
+                throw new IOException($"{target} was created while it was being copied");
             }
 
-            throw;
+            AddOnsFolder.Swap(liveAddOns, staging, [folder], retry, NullLogger.Instance);
         }
     }
 

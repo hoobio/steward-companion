@@ -50,7 +50,7 @@ public sealed partial class MainViewModel
                 "Open CurseForge links with Steward",
                 DefaultHandlerBannerId,
                 "Set as default",
-                () => _ = PickCurseForgeHandlerAsync(aumid!),
+                () => PickCurseForgeHandlerAsync(aumid!).LogFailures(_logger, "Setting the CurseForge link handler"),
                 RecordDefaultHandlerBannerDismissed,
                 "Install buttons on curseforge.com open Steward once it is the default app for CurseForge links.");
         }
@@ -61,10 +61,7 @@ public sealed partial class MainViewModel
         }
     }
 
-    private void RecordDefaultHandlerBannerDismissed() => _stateStore.Save(_stateStore.Load() with
-    {
-        DismissedBanners = new Dictionary<string, int>(_stateStore.Load().DismissedBanners ?? [], StringComparer.Ordinal) { [DefaultHandlerBannerId] = 0 },
-    });
+    private void RecordDefaultHandlerBannerDismissed() => RecordBannerDismissed(DefaultHandlerBannerId);
 
     private async Task PickCurseForgeHandlerAsync(string aumid)
     {
@@ -77,7 +74,7 @@ public sealed partial class MainViewModel
         try
         {
             // The picker offers "Always" only while no app is the default; otherwise it can only open the link once.
-            if (CurseForgeDefaultQuery.HasAnyDefault())
+            if (await Task.Run(CurseForgeDefaultQuery.HasAnyDefault).ConfigureAwait(true))
             {
                 await WindowsShell.LaunchUriAsync(new Uri($"ms-settings:defaultapps?registeredAUMID={Uri.EscapeDataString(aumid)}")).ConfigureAwait(true);
                 return;
@@ -182,8 +179,7 @@ public sealed partial class MainViewModel
             return false;
         }
 
-        var state = _stateStore.Load();
-        var records = state.ProviderAddons.GetValueOrDefault(install.FlavourPath) ?? [];
+        var records = ProviderRecords(install.FlavourPath);
         var busy = install.AddonRows.Where(row => row.IsBusy).Select(row => row.AddonId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var kept = records.Where(record => busy.Contains(record.Id) || LocalAddons.IsAddon(install.AddOnsPath, record.FolderName)).ToList();
         var added = identified.Where(record => !kept.Any(existing => string.Equals(existing.Id, record.Id, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -192,24 +188,32 @@ public sealed partial class MainViewModel
             return false;
         }
 
-        foreach (var gone in records.Except(kept))
+        var dropped = records.Except(kept).ToList();
+        foreach (var gone in dropped)
         {
-            state.Installs.Remove(AppStateStore.Key(install.FlavourPath, gone.Id));
             _logger.Info($"{gone.Source} addon {gone.Id} dropped from {install.FlavourPath}: {gone.FolderName} is gone");
         }
 
-        SaveProviderRecords(state, install.FlavourPath, [.. kept, .. added]);
+        SaveProviderRecords(install.FlavourPath, [.. kept, .. added], state =>
+        {
+            foreach (var gone in dropped)
+            {
+                state.Installs.Remove(AppStateStore.Key(install.FlavourPath, gone.Id));
+            }
+        });
         SyncProviderRows(install);
         if (added.Count > 0 && IsCurseForgeEnabled)
         {
-            _ = ProbeAddedProviderAddonsAsync(ProviderAddons(install.FlavourPath).Where(addon => added.Any(record => record.Id == addon.Id)).ToList());
+            ProbeAddedProviderAddonsAsync(ProviderAddons(install.FlavourPath).Where(addon => added.Any(record => record.Id == addon.Id)).ToList())
+                .LogFailures(_logger, "Checking adopted addons");
         }
 
         return added.Count > 0;
     }
 
-    private void SaveProviderRecords(AppState state, string flavourPath, List<ProviderAddonRecord> records)
+    private void SaveProviderRecords(string flavourPath, List<ProviderAddonRecord> records, Action<AppState> alsoChange) => _stateStore.Update(state =>
     {
+        alsoChange(state);
         if (records.Count == 0)
         {
             state.ProviderAddons.Remove(flavourPath);
@@ -219,8 +223,8 @@ public sealed partial class MainViewModel
             state.ProviderAddons[flavourPath] = records;
         }
 
-        _stateStore.Save(state);
-    }
+        return state;
+    });
 
     private async Task<bool> ConfirmAdoptAsync(string source)
     {
@@ -264,27 +268,26 @@ public sealed partial class MainViewModel
 
     private void UnmanageProviderAddon(WowInstallViewModel install, string addonId)
     {
-        var state = _stateStore.Load();
-        var records = state.ProviderAddons.GetValueOrDefault(install.FlavourPath) ?? [];
+        var records = ProviderRecords(install.FlavourPath);
         if (records.FirstOrDefault(record => string.Equals(record.Id, addonId, StringComparison.OrdinalIgnoreCase)) is not { } record)
         {
             return;
         }
 
         var key = AppStateStore.Key(install.FlavourPath, record.Id);
-        state.Installs.Remove(key);
-        state.IgnoredAddons.RemoveAll(ignored => string.Equals(ignored, key, StringComparison.OrdinalIgnoreCase));
         var keptLocal = CurseForgeAddons.KeptLocalKey(install.FlavourPath, record);
-        if (!state.KeptLocalAddons.Contains(keptLocal, StringComparer.OrdinalIgnoreCase))
-        {
-            state.KeptLocalAddons.Add(keptLocal);
-        }
-
         _logger.Info($"{record.Source} addon {record.Id} unmanaged on {install.FlavourPath}");
-        SaveProviderRecords(state, install.FlavourPath, [.. records.Where(existing => existing != record)]);
-        install.ShowAsLocal(record);
+        SaveProviderRecords(install.FlavourPath, [.. records.Where(existing => existing != record)], state =>
+        {
+            state.Installs.Remove(key);
+            state.IgnoredAddons.RemoveAll(ignored => string.Equals(ignored, key, StringComparison.OrdinalIgnoreCase));
+            if (!state.KeptLocalAddons.Contains(keptLocal, StringComparer.OrdinalIgnoreCase))
+            {
+                state.KeptLocalAddons.Add(keptLocal);
+            }
+        });
         SyncProviderRows(install);
-        _ = install.RescanLocalAsync();
+        install.ShowAsLocalAsync(record).LogFailures(_logger, $"Listing {record.Id} as local on {install.FlavourPath}");
     }
 
     private void SyncProviderRows(WowInstallViewModel install)
@@ -351,25 +354,24 @@ public sealed partial class MainViewModel
 
     private void RefreshTukUiListings()
     {
-        var state = _stateStore.Load();
-        var changed = false;
-        foreach (var records in state.ProviderAddons.Values)
+        ProviderAddonRecord Listed(ProviderAddonRecord record) =>
+            record.Source == TukUiAddons.Source ? TukUiAddons.WithListing(record, _addonUpdater.TukUi.Cached(record.ModId)) : record;
+
+        if (_stateStore.Load().ProviderAddons.Values.SelectMany(records => records).Where(record => Listed(record) != record).Select(record => record.Id).ToList() is not { Count: > 0 } changed)
         {
-            for (var i = 0; i < records.Count; i++)
-            {
-                if (records[i].Source == TukUiAddons.Source && TukUiAddons.WithListing(records[i], _addonUpdater.TukUi.Cached(records[i].ModId)) is var listed && listed != records[i])
-                {
-                    _logger.Info($"TukUI addon {listed.Id} now takes its icon and website from TukUI");
-                    records[i] = listed;
-                    changed = true;
-                }
-            }
+            return;
         }
 
-        if (changed)
+        _logger.Info($"TukUI addons now take their icon and website from TukUI: {string.Join(", ", changed.Distinct())}");
+        _stateStore.Update(state =>
         {
-            _stateStore.Save(state);
-        }
+            foreach (var flavourPath in state.ProviderAddons.Keys.ToList())
+            {
+                state.ProviderAddons[flavourPath] = state.ProviderAddons[flavourPath].ConvertAll(Listed);
+            }
+
+            return state;
+        });
     }
 
     public bool GetAddonsVisibility =>
@@ -623,15 +625,15 @@ public sealed partial class MainViewModel
             return $"{taken} is already managed by another row.";
         }
 
-        var state = _stateStore.Load();
-        var records = (state.ProviderAddons.GetValueOrDefault(install.FlavourPath) ?? []).Where(record => record.Id != id).ToList();
+        var records = ProviderRecords(install.FlavourPath).Where(record => record.Id != id).ToList();
         records.Add(draft with { FolderName = CurseForgeAddons.PrimaryFolder(folders), Folders = folders });
-        if (pinned is { Channel: var channel })
+        SaveProviderRecords(install.FlavourPath, records, state =>
         {
-            state.Channels[id] = channel;
-        }
-
-        SaveProviderRecords(state, install.FlavourPath, records);
+            if (pinned is { Channel: var channel })
+            {
+                state.Channels[id] = channel;
+            }
+        });
         _releases[id] = releases;
         _status[id] = status;
         SyncProviderRows(install);

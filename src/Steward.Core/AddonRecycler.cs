@@ -9,8 +9,8 @@ public sealed record RecycleOutcome(IReadOnlyList<string> Moved, IReadOnlyList<s
     public string? Failure => Left.Count == 0
         ? null
         : Moved.Count == 0
-            ? $"Uninstall failed, nothing was moved: {Error}"
-            : $"Uninstall did not finish:{string.Join(", ", Moved)} moved to {AddonRecycler.Destination}, {string.Join(", ", Left)} still in the AddOns folder: {Error}";
+            ? $"Uninstall failed, nothing was removed: {Error}"
+            : $"Uninstall did not finish: {string.Join(", ", Moved)} removed, {string.Join(", ", Left)} still in the AddOns folder: {Error}";
 }
 
 public static class AddonRecycler
@@ -20,11 +20,15 @@ public static class AddonRecycler
     private const uint RecycleIfPossible = 0x80;
     private const int Aborted = unchecked((int)0x80004004);
 
-    public static string Destination => OperatingSystem.IsWindows() ? "the Recycle Bin" : "Steward's removed addons folder";
+    public static string Destination => OperatingSystem.IsWindows() ? "the Recycle Bin, or to Steward's Removed addons folder when the bin cannot take it" : "Steward's Removed addons folder";
 
     public static string RemovedFolder => Path.Combine(LocalData.Folder, "Removed addons");
 
-    public static async Task RecycleAsync(string addOnsPath, string folder)
+    public static Task RecycleAsync(string addOnsPath, string folder) =>
+        RecycleAsync(addOnsPath, folder, OperatingSystem.IsWindows() ? RecycleOnWindowsAsync : null, RemovedFolder, FileRetry.Short());
+
+    // Callers hold the AddOns lock and block on this from another thread, so nothing here may take that lock.
+    internal static async Task RecycleAsync(string addOnsPath, string folder, Func<string, Task>? sendToBin, string removedFolder, FileRetry retry)
     {
         if (AddonUpdater.RemovalRefusal(addOnsPath, folder) is { } refusal)
         {
@@ -34,7 +38,8 @@ public static class AddonRecycler
         var path = Path.Combine(addOnsPath, folder);
         if (AddonUpdater.IsLink(path))
         {
-            throw new IOException($"{path} is a link, so it was left in place");
+            retry.Run(() => Directory.Delete(path));
+            return;
         }
 
         if (!Directory.Exists(path))
@@ -42,38 +47,58 @@ public static class AddonRecycler
             return;
         }
 
-        if (OperatingSystem.IsWindows())
+        if (sendToBin is not null)
         {
-            await RecycleOnWindowsAsync(path).ConfigureAwait(false);
+            try
+            {
+                await Task.Run(() => retry.Run(() => sendToBin(path).GetAwaiter().GetResult())).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (FileRetry.IsFileError(ex))
+            {
+            }
+
+            if (!Directory.Exists(path))
+            {
+                return;
+            }
+        }
+
+        BackUp(path, removedFolder, retry);
+    }
+
+    internal static string BackUp(string path, string removedFolder, FileRetry retry)
+    {
+        var folder = Path.GetFileName(path);
+        var dated = Path.Combine(removedFolder, DateTime.Now.ToString("yyyy-MM-dd HHmmss", CultureInfo.InvariantCulture));
+        if (Directory.Exists(Path.Combine(dated, folder)))
+        {
+            dated += $" {Guid.NewGuid():N}";
+        }
+
+        Directory.CreateDirectory(dated);
+        var destination = Path.Combine(dated, folder);
+        if (AddonUpdater.IsLink(path))
+        {
+            retry.Run(() => Directory.Move(path, destination));
         }
         else
         {
-            var dated = Directory.CreateDirectory(Path.Combine(RemovedFolder, DateTime.Now.ToString("yyyy-MM-dd HHmmss", CultureInfo.InvariantCulture))).FullName;
-            MoveFolder(path, Path.Combine(dated, folder));
+            MoveFolder(path, destination, retry: retry);
         }
 
-        if (Directory.Exists(path))
-        {
-            throw new IOException($"{path} was not moved to {Destination}, so it was left in place");
-        }
+        return destination;
     }
 
-    public static Task<RecycleOutcome> RecycleFoldersAsync(string addOnsPath, IReadOnlyList<string> folders, Func<bool> wowRunning, Func<string, string, Task>? recycle = null)
+    public static Task<RecycleOutcome> RecycleFoldersAsync(string addOnsPath, IReadOnlyList<string> folders, Func<string, string, Task>? recycle = null)
     {
         ArgumentNullException.ThrowIfNull(folders);
-        ArgumentNullException.ThrowIfNull(wowRunning);
         return Task.Run(() =>
         {
             var moved = new List<string>();
             var left = new List<string>();
             string? error = null;
-            lock (AddonUpdater.AddOnsWriteLock)
+            lock (AddOnsFolder.WriteLock(addOnsPath))
             {
-                if (wowRunning())
-                {
-                    return new RecycleOutcome([], folders, "World of Warcraft is running from this install. Close it and try again.");
-                }
-
                 foreach (var folder in folders)
                 {
                     try
@@ -93,36 +118,44 @@ public static class AddonRecycler
         });
     }
 
-    internal static void MoveFolder(string source, string destination, Action<string, string>? move = null)
+    internal static void MoveFolder(string source, string destination, Action<string, string>? move = null, FileRetry? retry = null)
     {
+        retry ??= FileRetry.Short();
         try
         {
-            (move ?? Directory.Move)(source, destination);
+            retry.Run(() => (move ?? Directory.Move)(source, destination));
             return;
         }
-        catch (IOException) when (Directory.Exists(source) && !Directory.Exists(destination))
+        catch (Exception ex) when (FileRetry.IsFileError(ex) && Directory.Exists(source) && !Directory.Exists(destination))
         {
         }
 
         var walk = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
-        foreach (var directory in Directory.EnumerateDirectories(source, "*", walk))
+        try
         {
-            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+            foreach (var directory in Directory.EnumerateDirectories(source, "*", walk))
+            {
+                Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+            }
+
+            Directory.CreateDirectory(destination);
+            foreach (var file in Directory.EnumerateFiles(source, "*", walk))
+            {
+                retry.Run(() => File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)), overwrite: true));
+            }
+
+            if (Measure(source, walk) != Measure(destination, walk))
+            {
+                throw new IOException($"the copy of {source} did not match it, so it was left in place");
+            }
+        }
+        catch (Exception ex) when (FileRetry.IsFileError(ex))
+        {
+            AddOnsFolder.DeleteTree(destination, retry);
+            throw;
         }
 
-        Directory.CreateDirectory(destination);
-        foreach (var file in Directory.EnumerateFiles(source, "*", walk))
-        {
-            File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)));
-        }
-
-        if (Measure(source, walk) != Measure(destination, walk))
-        {
-            Directory.Delete(destination, recursive: true);
-            throw new IOException($"the copy of {source} did not match it, so it was left in place");
-        }
-
-        Directory.Delete(source, recursive: true);
+        AddOnsFolder.DeleteInPlace(source, retry);
     }
 
     private static (int Files, long Bytes) Measure(string folder, EnumerationOptions walk)

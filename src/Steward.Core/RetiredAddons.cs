@@ -88,7 +88,7 @@ public static class RetiredAddons
             {
                 try
                 {
-                    lock (AddonUpdater.AddOnsWriteLock)
+                    lock (AddOnsFolder.WriteLock(AccessLoss.AddOnsPath(entry.FlavourPath)))
                     {
                         if (blocked(entry.FlavourPath))
                         {
@@ -125,7 +125,7 @@ public static class RetiredAddons
             : $"{entry.Addon.DisplayName} (folder {entry.Folder}, {flavourLabel(entry.FlavourPath)}, now part of {entry.Addon.ReplacedBy})").ToList();
         return labels.Count == 1
             ? $"This addon was retired: {labels[0]}. Uninstall it? Its folder is moved to {AddonRecycler.Destination}."
-            : $"These addons were retired: {string.Join(", ", labels)}. Uninstall them? Their folders are moved to {AddonRecycler.Destination}.";
+            : $"These addons were retired: {string.Join(", ", labels)}. Uninstall them? Each folder is moved to {AddonRecycler.Destination}.";
     }
 
     public static string? Reasons(IReadOnlyList<RetiredFolder> found)

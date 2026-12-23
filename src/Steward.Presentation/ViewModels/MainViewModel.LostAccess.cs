@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 
+using Steward.App.Services;
 using Steward.Core;
 using Steward.Core.Diagnostics;
 
@@ -8,6 +9,7 @@ namespace Steward.App.ViewModels;
 public sealed partial class MainViewModel
 {
     private readonly HashSet<int> _lostAccessWaits = [];
+    private readonly SemaphoreSlim _lostAccessGate = new(1, 1);
     private readonly SessionRevocation _revocation = new();
 
     [ObservableProperty]
@@ -41,10 +43,12 @@ public sealed partial class MainViewModel
             return;
         }
 
-        var state = _stateStore.Load();
-        var lost = AccessLoss.Revoke(state, _addonCatalogue, DateTimeOffset.Now);
-        _logger.Info($"Session revoked: {lost.Values.Count(entry => entry.Due)} Steward addon install(s) queued for removal");
-        _stateStore.Save(state with { LostAccess = lost });
+        _stateStore.Update(state =>
+        {
+            var lost = AccessLoss.Revoke(state, _addonCatalogue, DateTimeOffset.Now);
+            _logger.Info($"Session revoked: {lost.Values.Count(entry => entry.Due)} Steward addon install(s) queued for removal");
+            return state with { LostAccess = lost };
+        });
     }
 
     private void TrackLostAccess(IReadOnlyList<ManagedAddon>? previous, IReadOnlyList<CatalogueAddon>? current)
@@ -53,13 +57,28 @@ public sealed partial class MainViewModel
         var lost = AccessLoss.Track(state, previous, current, DateTimeOffset.Now);
         if (lost.Count != state.LostAccess.Count || lost.Any(entry => !state.LostAccess.TryGetValue(entry.Key, out var old) || old.Due != entry.Value.Due))
         {
-            _stateStore.Save(state with { LostAccess = lost });
+            _stateStore.Update(current => current with { LostAccess = lost });
         }
 
         RemoveLostAccessAddons();
     }
 
-    private void RemoveLostAccessAddons()
+    private void RemoveLostAccessAddons() => RemoveLostAccessAddonsAsync().LogFailures(_logger, "Removing addons after access ended");
+
+    private async Task RemoveLostAccessAddonsAsync()
+    {
+        await _lostAccessGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            await RemoveDueAddonsAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            _lostAccessGate.Release();
+        }
+    }
+
+    private async Task RemoveDueAddonsAsync()
     {
         var state = _stateStore.Load();
         if (!state.LostAccess.Values.Any(entry => entry.Due))
@@ -67,23 +86,43 @@ public sealed partial class MainViewModel
             return;
         }
 
-        var clients = WowClient.Snapshot();
+        var busy = Installs.SelectMany(install => install.AddonRows).Where(row => row.IsBusy).Select(row => row.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var before = state.LostAccess.Keys.ToList();
         var running = new List<WowClientProcess>();
-        var removed = AccessLoss.RemoveDue(
-            state,
-            entry =>
-            {
-                if (WowClient.Find(entry.FlavourPath, clients) is { } client)
+        var removed = await Task.Run(() =>
+        {
+            var clients = WowClient.Snapshot();
+            return AccessLoss.RemoveDue(
+                state,
+                entry =>
                 {
-                    running.Add(client);
-                    return true;
-                }
+                    if (WowClient.Find(entry.FlavourPath, clients) is { } client)
+                    {
+                        running.Add(client);
+                        return true;
+                    }
 
-                return Installs.Any(install => string.Equals(install.FlavourPath, entry.FlavourPath, StringComparison.OrdinalIgnoreCase)
-                    && install.AddonRows.Any(row => row.IsBusy && string.Equals(row.AddonId, entry.Id, StringComparison.OrdinalIgnoreCase)));
-            },
-            (entry, ex) => _logger.Warn(ex, $"Could not remove {entry.Id} from {entry.FlavourPath} after access ended"));
-        _stateStore.Save(state);
+                    return busy.Contains(AppStateStore.Key(entry.FlavourPath, entry.Id));
+                },
+                (entry, ex) => _logger.Warn(ex, $"Could not remove {entry.Id} from {entry.FlavourPath} after access ended"));
+        }).ConfigureAwait(true);
+        var settled = before.Where(key => !state.LostAccess.ContainsKey(key)).ToList();
+        _stateStore.Update(current =>
+        {
+            foreach (var key in settled)
+            {
+                current.LostAccess.Remove(key);
+            }
+
+            foreach (var key in removed.Select(entry => AppStateStore.Key(entry.FlavourPath, entry.Id)))
+            {
+                current.Installs.Remove(key);
+                current.IgnoredAddons.RemoveAll(ignored => string.Equals(ignored, key, StringComparison.OrdinalIgnoreCase));
+                AddonGroups.Withdraw(current, key);
+            }
+
+            return current;
+        });
 
         foreach (var entry in removed)
         {
@@ -111,7 +150,7 @@ public sealed partial class MainViewModel
         {
             if (_lostAccessWaits.Add(client.ProcessId))
             {
-                _ = RemoveAfterExitAsync(client.ProcessId);
+                RemoveAfterExitAsync(client.ProcessId).LogFailures(_logger, "Removing addons after the game closed");
             }
         }
     }
@@ -127,6 +166,6 @@ public sealed partial class MainViewModel
             _lostAccessWaits.Remove(processId);
         }
 
-        RemoveLostAccessAddons();
+        await RemoveLostAccessAddonsAsync().ConfigureAwait(true);
     }
 }

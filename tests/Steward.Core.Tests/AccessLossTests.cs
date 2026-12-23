@@ -333,6 +333,66 @@ public sealed class AccessLossTests : IDisposable
         Assert.Equal("HoobiScripts was removed because your access ended", AccessLoss.Notice(removed[0]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RemoveDue_SharedFolder_GoesOnlyWithItsLastOwner(bool bothLost)
+    {
+        var shared = MakeAddon("Shared");
+        var own = MakeAddon("HoobiScripts");
+        MakeAddon("steward");
+        var state = StateWith();
+        state.Installs[AppStateStore.Key(Flavour, "hoobiscripts")] = new InstalledAddonRecord("1.0.0", "release", "abc", Folders: ["HoobiScripts", "Shared"]);
+        state.Installs[AppStateStore.Key(Flavour, "steward")] = new InstalledAddonRecord("1.0.0", "release", "abc", Folders: ["steward", "shared"]);
+        IReadOnlyList<ManagedAddon> lost = bothLost ? [Addon("hoobiscripts", "Protected"), Addon("steward")] : [Addon("hoobiscripts", "Protected")];
+        state = state with { LostAccess = AccessLoss.Revoke(state, lost, Now) };
+
+        Assert.Equal(lost.Count, AccessLoss.RemoveDue(state, _ => false).Count);
+
+        Assert.False(Directory.Exists(own));
+        Assert.Equal(!bothLost, Directory.Exists(shared));
+    }
+
+    [Fact]
+    public void Removable_CountsLegacyAndAdoptedRecordsOfThatInstallOnly()
+    {
+        MakeAddon("Atlas");
+        MakeAddon("steward");
+        var state = StateWith("steward", "hoobiscripts") with
+        {
+            AddonCatalogue = [Row("steward"), Row("hoobiscripts")],
+            ProviderAddons = new() { [Flavour] = [new ProviderAddonRecord("curseforge-1-2", "Atlas", "Atlas", "CurseForge", 1, 2, ["Atlas", "Atlas_Options"])] },
+        };
+        state.Installs[AppStateStore.Key(Path.Combine(_root, "_other_"), "other")] = new InstalledAddonRecord("1.0.0", "release", "abc", Folders: ["Other"]);
+
+        Assert.Equal(["HoobiScripts", "Other"], Removable(state, "hoobiscripts", "HoobiScripts", "atlas", "Atlas_Options", "Steward", "Other"));
+    }
+
+    private IReadOnlyList<string> Removable(AppState state, string removedId, params string[] folders) =>
+        SharedFolders.Removable(state, Flavour, AccessLoss.AddOnsPath(Flavour), [AppStateStore.Key(Flavour, removedId)], folders);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Removable_OwnerWhoseMainFolderHasNoToc_DoesNotCount(bool installedBySteward)
+    {
+        MakeAddon("Shared");
+        MakeAddon("Atlas", withToc: false);
+        var state = StateWith("hoobiscripts") with
+        {
+            ProviderAddons = new() { [Flavour] = [new ProviderAddonRecord("curseforge-1-2", "Atlas", "Atlas", "CurseForge", 1, 2, ["Shared", "Atlas"])] },
+        };
+        if (installedBySteward)
+        {
+            state.Installs[AppStateStore.Key(Flavour, "curseforge-1-2")] = new InstalledAddonRecord("1.0.0", "release", null, Folders: ["Shared", "Atlas"]);
+        }
+
+        Assert.Equal(["Shared"], Removable(state, "hoobiscripts", "Shared"));
+
+        MakeAddon("Atlas");
+        Assert.Empty(Removable(state, "hoobiscripts", "Shared"));
+    }
+
     [Fact]
     public void Notices_ListsEachAddonOnceAcrossFlavoursAndPasses()
     {

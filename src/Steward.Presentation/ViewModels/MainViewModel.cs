@@ -136,12 +136,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _isPushing;
     private bool? _pendingPush;
     private readonly JourneyUploader _journeyUploader;
-    private readonly Dictionary<string, SavedVariablesWatcher> _journeyWatchers = new(StringComparer.OrdinalIgnoreCase);
+    private SavedVariablesWatcherSet? _journeyWatchers;
     private bool _isUploadingJourneys;
     private bool _pendingJourneyUpload;
     private bool _isChecking;
     private bool _isAutoApplying;
     private Task<AuthCheckResult>? _actionAuthorization;
+    private static readonly TimeSpan AuthorizationReuse = TimeSpan.FromSeconds(30);
+    private DateTimeOffset _authorizedAt;
+    private Task? _clientsRefresh;
+    private int _installsGeneration;
+    private int _characterRowsGeneration;
+    private bool _rowsChangeQueued;
+    private List<object> _shownBanners = [];
     private bool _isLoadingState;
     private bool _isChoosingGuild;
     private bool _guildPromptDeferred;
@@ -204,7 +211,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StartWithWindows = !AppInfo.IsPackaged && StartupRegistration.IsEnabled();
         _isLoadingState = false;
 
-        RestedXp = new RestedXpViewModel(restedXpService, () => HasGuidesFeature, platform);
+        RestedXp = new RestedXpViewModel(restedXpService, () => HasGuidesFeature, platform, logger);
         RestedXp.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(RestedXpViewModel.IsSignedIn) or nameof(RestedXpViewModel.HasSignedInBefore))
@@ -220,7 +227,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(GuidesNotInstalledVisibility));
         };
 
-        Sync = new SyncViewModel(this)
+        Sync = new SyncViewModel(this, logger)
         {
             StateChanged = () => OnPropertyChanged(nameof(SyncBadgeVisibility)),
         };
@@ -528,7 +535,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        _stateStore.Save(state with { AddonCatalogue = catalogue?.ToList() });
+        _stateStore.Update(current => current with { AddonCatalogue = catalogue?.ToList() });
         return true;
     }
 
@@ -690,6 +697,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         DisposeInstalls();
         RestedXp.Dispose();
+        Sync.Dispose();
+        _journeyWatchers?.Dispose();
     }
 
     private void DisposeInstalls()
@@ -746,14 +755,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task InitializeAsync()
     {
-        IsSignedIn = _sessionService.TryRestoreSession();
+        IsSignedIn = await Task.Run(_sessionService.TryRestoreSession).ConfigureAwait(true);
         IsSessionChecked = true;
-        RemoveLostAccessAddons();
+        try
+        {
+            await RemoveLostAccessAddonsAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn(ex, "Removing addons after access ended failed");
+        }
+
         if (IsSignedIn)
         {
             try
             {
-                DiscoverStartInstalls();
+                await DiscoverStartInstallsAsync().ConfigureAwait(true);
             }
             catch (Exception ex)
             {
@@ -895,7 +912,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            DiscoverStartInstalls();
+            await DiscoverStartInstallsAsync().ConfigureAwait(true);
             await CheckAsync(background: false, cancellationToken).ConfigureAwait(true);
             EnsureInGameIcons();
             await PushCharacterSyncAsync().ConfigureAwait(true);
@@ -925,7 +942,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     internal Task InstallsKnown => _installsKnown.Task;
 
     // A restored session discovers before the startup network checks, so a steward:// import does not wait on them.
-    private void DiscoverStartInstalls()
+    private async Task DiscoverStartInstallsAsync()
     {
         if (_startInstallsDiscovered)
         {
@@ -933,10 +950,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _startInstallsDiscovered = true;
-        DetectMissingInstalls();
+        var generation = _installsGeneration;
+        await ((Task)Task.Run(() => BattleNetExe.Value)).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        await DetectMissingInstallsAsync().ConfigureAwait(true);
         var state = _stateStore.Load();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var install in DiscoverInstalls(state))
+        var discovered = await DiscoverInstallsAsync(state).ConfigureAwait(true);
+        if (generation != _installsGeneration || IsDisposed)
+        {
+            _installsKnown.TrySetResult();
+            return;
+        }
+
+        var seen = new HashSet<string>(Installs.Select(install => install.FlavourPath), StringComparer.OrdinalIgnoreCase);
+        foreach (var install in discovered)
         {
             if (seen.Add(install.FlavourPath))
             {
@@ -946,8 +972,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         EnsureSelection();
         ShowMissingInstallBanners();
-        ApplyForeverBanners();
         _installsKnown.TrySetResult();
+        await ApplyForeverBannersAsync().ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -958,28 +984,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (Installs.FirstOrDefault(existing => string.Equals(existing.FlavourPath, WowInstalls.FromFlavourPath(path, _supportedProducts)?.FlavourPath, StringComparison.OrdinalIgnoreCase)) is { } known)
+        var products = _supportedProducts;
+        var state = _stateStore.Load();
+        var (detected, chosen) = await Task.Run(() => (
+            WowInstalls.FromFlavourPath(path, products),
+            WowInstalls.FromFlavourPath(path, products, state.InstallProducts))).ConfigureAwait(true);
+        if (Installs.FirstOrDefault(existing => string.Equals(existing.FlavourPath, detected?.FlavourPath, StringComparison.OrdinalIgnoreCase)) is { } known)
         {
             SelectedInstall = known;
             return;
         }
 
-        if (ValidateInstallFolder(path, editing: null) is { } error)
+        if (ValidateInstall(path, detected, editing: null) is { } error)
         {
             StatusMessage = error;
             return;
         }
 
-        var state = _stateStore.Load();
-        if (WowInstalls.FromFlavourPath(path, _supportedProducts, state.InstallProducts) is not { } install)
+        if (chosen is not { } install)
         {
             return;
         }
 
         if (!state.AddedInstalls.Contains(install.FlavourPath, StringComparer.OrdinalIgnoreCase))
         {
-            state.AddedInstalls.Add(install.FlavourPath);
-            _stateStore.Save(state);
+            _stateStore.Update(current =>
+            {
+                current.AddedInstalls.Add(install.FlavourPath);
+                return current;
+            });
         }
 
         var viewModel = AddInstall(install, isAddedByUser: true);
@@ -989,18 +1022,27 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void Rescan()
+    private async Task RescanAsync()
     {
-        DropVanishedInstalls();
+        var generation = _installsGeneration;
+        await DropVanishedInstallsAsync().ConfigureAwait(true);
         foreach (var install in Installs)
         {
             _ = install.RescanLocalAsync();
         }
 
-        var state = _stateStore.Load();
-        foreach (var install in DiscoverInstalls(state))
+        var known = Installs.Select(install => install.FlavourPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var discovered = await DiscoverInstallsAsync(_stateStore.Load()).ConfigureAwait(true);
+        if (generation != _installsGeneration || IsDisposed)
         {
-            if (Installs.Any(existing => string.Equals(existing.FlavourPath, install.FlavourPath, StringComparison.OrdinalIgnoreCase)))
+            return;
+        }
+
+        var state = _stateStore.Load();
+        foreach (var install in discovered)
+        {
+            if (known.Contains(install.FlavourPath)
+                || Installs.Any(existing => string.Equals(existing.FlavourPath, install.FlavourPath, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
@@ -1009,15 +1051,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         EnsureSelection();
-        ApplyForeverBanners();
         RecomputeSummary();
+        await ApplyForeverBannersAsync().ConfigureAwait(true);
     }
 
     private void EnsureInGameIcons()
     {
         foreach (var row in Installs.SelectMany(install => install.AddonRows))
         {
-            _ = row.EnsureInGameIconAsync();
+            row.EnsureInGameIconAsync().LogFailures(_logger, $"In-game icon for {row.AddonId}");
         }
     }
 
@@ -1028,7 +1070,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             DetachInstall(installed);
         }
 
-        _stateStore.Save(AppStateStore.RemoveInstall(_stateStore.Load(), flavourPath));
+        _stateStore.Update(state => AppStateStore.RemoveInstall(state, flavourPath));
         _missingInstalls.Remove(flavourPath);
         SyncCharacterSyncRows();
         EnsureSelection();
@@ -1060,8 +1102,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            ApplyMissingInstalls();
-            ApplyForeverBanners();
+            await ApplyMissingInstallsAsync().ConfigureAwait(true);
+            await ApplyForeverBannersAsync().ConfigureAwait(true);
             foreach (var install in Installs)
             {
                 _ = install.RescanLocalAsync();
@@ -1111,7 +1153,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var release = await _appUpdater.CheckMsiAsync(InstalledVersion, CancellationToken.None).ConfigureAwait(true);
             _logger.Info(release is null ? $"{UpdateCheckLabel}: up to date" : $"{UpdateCheckLabel}: {release.Version} available");
             LastAppUpdateCheck = new AppUpdateCheck(DisplayedVersion, release is not null, DateTimeOffset.Now);
-            _stateStore.Save(_stateStore.Load() with { AppUpdateCheck = LastAppUpdateCheck });
+            _stateStore.Update(state => state with { AppUpdateCheck = LastAppUpdateCheck });
             return release;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
@@ -1179,7 +1221,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             _logger.Info($"Store update check: {check.Count} update(s) available");
             LastAppUpdateCheck = new AppUpdateCheck(DisplayedVersion, check.Count > 0, DateTimeOffset.Now);
-            _stateStore.Save(_stateStore.Load() with { AppUpdateCheck = LastAppUpdateCheck });
+            _stateStore.Update(state => state with { AppUpdateCheck = LastAppUpdateCheck });
             if (check.Count > 0 && check.CanSilentlyInstall && !IsAnyRowBusy
                 && _storeInstall is not { IsCompleted: false })
             {
@@ -1188,7 +1230,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (_storeInstall is not { IsCompleted: false })
             {
-                _ = WatchStoreQueueAsync();
+                WatchStoreQueueAsync().LogFailures(_logger, "Watching the Store queue");
             }
 
             return check.Count == 0 ? null : new AddonRelease(string.Empty, _appUpdater.StoreListingUri.OriginalString, string.Empty, 0, DateTimeOffset.Now);
@@ -1310,7 +1352,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (!AppInfo.IsGitHubRelease)
         {
-            _ = ForceStoreScanAsync(scanAllApps: true);
+            ForceStoreScanAsync(scanAllApps: true).LogFailures(_logger, "Store scan");
         }
 
         OpenUri(AppInfo.IsPackaged ? _appUpdater.StoreUpdatesUri : _appUpdater.StoreListingUri);
@@ -1561,7 +1603,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         RecomputeSummary();
 
-        RefreshClients();
+        await RefreshClientsAsync().ConfigureAwait(true);
         try
         {
             await AutoApplyAsync().ConfigureAwait(true);
@@ -1638,8 +1680,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _stateStore.Save(_stateStore.Load() with { GuildId = option.Id });
-        _ = NotifySelectedGuildAsync(option.Id);
+        _stateStore.Update(state => state with { GuildId = option.Id });
+        NotifySelectedGuildAsync(option.Id).LogFailures(_logger, "Telling Steward API the selected guild");
     }
 
     private async Task PromptForGuildAsync(string? storedGuildId)
@@ -1686,7 +1728,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (_guildPromptDeferred)
         {
             _guildPromptDeferred = false;
-            _ = RunGuildPromptAsync();
+            RunGuildPromptAsync().LogFailures(_logger, "Guild prompt");
         }
     }
 
@@ -1698,7 +1740,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _guildId = value.Id;
-        _stateStore.Save(_stateStore.Load() with { GuildId = value.Id });
+        _stateStore.Update(state => state with { GuildId = value.Id });
         UpdateGuildFeatures();
         foreach (var option in Guilds)
         {
@@ -1709,7 +1751,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         UpdateEventStream();
         RecomputeSummary();
         _ = SyncRosterLoggedAsync();
-        _ = NotifySelectedGuildAsync(value.Id);
+        NotifySelectedGuildAsync(value.Id).LogFailures(_logger, "Telling Steward API the selected guild");
     }
 
     private async Task SyncRosterLoggedAsync()
@@ -1830,11 +1872,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _lastSyncFailure = null;
         _lastSync = payload;
         _lastSyncGuild = guildId;
-        foreach (var install in Installs)
-        {
-            GuildRosterSync.WriteIfChanged(install.Install, payload, _stateStore, force, _logger);
-        }
-
+        await WriteSyncFilesAsync([.. Installs.Select(install => install.Install)], payload, force).ConfigureAwait(true);
         await NotifySavedVariablesChangedAsync().ConfigureAwait(true);
         return null;
     }
@@ -1855,8 +1893,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return null;
             }
 
-            GuildRosterSync.WriteIfChanged(install, payload, _stateStore, force: false, _logger);
+            await WriteSyncFilesAsync([install], payload).ConfigureAwait(true);
             return null;
+        }
+        finally
+        {
+            _syncFileGate.Release();
+        }
+    }
+
+    private Task WriteSyncFilesAsync(IReadOnlyList<WowInstall> installs, SyncPayload payload, bool force = false) => Task.Run(() =>
+    {
+        foreach (var install in installs)
+        {
+            GuildRosterSync.WriteIfChanged(install, payload, _stateStore, force, _logger);
+        }
+    });
+
+    private async Task WriteSignedOutSyncFilesAsync(IReadOnlyList<WowInstall> installs, SyncPayload signedOut)
+    {
+        await _syncFileGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (_lastSync is null)
+            {
+                await WriteSyncFilesAsync(installs, signedOut).ConfigureAwait(true);
+            }
         }
         finally
         {
@@ -1896,7 +1958,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         var dismissed = _stateStore.Load().DismissedBanners ?? new Dictionary<string, int>();
         var active = BannerFilter.Active(_allBanners, InstalledVersion, Channel, dismissed)
-            .OrderByDescending(banner => BannerLevels.Parse(banner.Level));
+            .OrderByDescending(banner => BannerLevels.Parse(banner.Level))
+            .ToList();
+        List<object> shown = [.. _localBanners, .. active.Select(BannerContent)];
+        if (shown.SequenceEqual(_shownBanners))
+        {
+            return;
+        }
+
+        _shownBanners = shown;
         Banners.Clear();
         foreach (var banner in _localBanners)
         {
@@ -1908,6 +1978,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Banners.Add(BuildBanner(banner));
         }
     }
+
+    private string BannerContent(Banner banner) => string.Join(
+        '\n', (banner.Actions ?? []).Select(action => $"{action} {IsPageVisible(action.Page)}").Prepend($"{banner with { Channels = null, Actions = null }}"));
 
     // No server banner backs this, so it skips BannerFilter's id/revision dismissal bookkeeping and is never persisted.
     public void ShowLocalInfoBanner(
@@ -1948,12 +2021,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void DismissBanner(Banner banner)
     {
-        var state = _stateStore.Load();
-        var dismissed = new Dictionary<string, int>(state.DismissedBanners ?? [], StringComparer.Ordinal)
+        _stateStore.Update(state => state with
         {
-            [banner.Id] = banner.Revision,
-        };
-        _stateStore.Save(state with { DismissedBanners = dismissed });
+            DismissedBanners = new Dictionary<string, int>(state.DismissedBanners ?? [], StringComparer.Ordinal)
+            {
+                [banner.Id] = banner.Revision,
+            },
+        });
         RefreshBanners();
     }
 
@@ -2025,7 +2099,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _eventsCts = new CancellationTokenSource();
-        _ = RunEventStreamAsync(guildId, _eventsCts.Token);
+        RunEventStreamAsync(guildId, _eventsCts.Token).LogFailures(_logger, "Guild event stream");
         RecomputeLiveUpdatesState();
     }
 
@@ -2128,7 +2202,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _accessEventsCts = new CancellationTokenSource();
-        _ = RunAccessEventStreamAsync(_accessEventsCts.Token);
+        RunAccessEventStreamAsync(_accessEventsCts.Token).LogFailures(_logger, "Access event stream");
         RecomputeLiveUpdatesState();
     }
 
@@ -2254,7 +2328,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _accessRecheckPending = true;
         if (!_isAccessRechecking)
         {
-            _ = RunAccessRecheckAsync();
+            RunAccessRecheckAsync().LogFailures(_logger, "Access recheck");
         }
     }
 
@@ -2287,7 +2361,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _bannerRefreshPending = true;
         if (!_isBannerRefreshing)
         {
-            _ = RunBannerRefreshAsync();
+            RunBannerRefreshAsync().LogFailures(_logger, "Banner refresh");
         }
     }
 
@@ -2316,7 +2390,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _guildPullPending = true;
         if (!_isGuildPulling)
         {
-            _ = RunGuildPullAsync();
+            RunGuildPullAsync().LogFailures(_logger, "Guild pull");
         }
     }
 
@@ -2353,21 +2427,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void SyncJourneyWatchers()
     {
-        var current = Installs.Select(install => install.FlavourPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in _journeyWatchers.Keys.Where(path => !current.Contains(path)).ToList())
-        {
-            _journeyWatchers[path].Dispose();
-            _journeyWatchers.Remove(path);
-        }
-
-        foreach (var path in current.Where(path => !_journeyWatchers.ContainsKey(path)))
-        {
-            if (SavedVariablesWatcher.TryCreate(path, JourneyFile.FileName, () => _platform.TryEnqueue(() => _ = UploadJourneysAsync())) is { } watcher)
-            {
-                _journeyWatchers[path] = watcher;
-            }
-        }
+        _journeyWatchers ??= new SavedVariablesWatcherSet(JourneyFile.FileName, _ => QueueJourneyUpload(), _platform, _logger);
+        _journeyWatchers.Sync(Installs.Select(install => install.FlavourPath));
     }
+
+    private void QueueJourneyUpload() => UploadJourneysAsync().LogFailures(_logger, "Journey upload");
 
     private async Task UploadJourneysAsync()
     {
@@ -2625,9 +2689,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             // Steward API answers a replayed batchId with accepted 0 and no rejections, which says nothing about each character.
             if (plan is not null && result.Replay)
             {
-                state = _stateStore.Load();
-                state.CharacterSyncBatches.Remove(key);
-                _stateStore.Save(state);
+                _stateStore.Update(current =>
+                {
+                    current.CharacterSyncBatches.Remove(key);
+                    return current;
+                });
                 return (false, false, false, null);
             }
 
@@ -2641,9 +2707,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         : new CharacterPushOutcome(true),
                     StringComparer.Ordinal);
             var catalogueFingerprint = plan is null ? null : plan.SendCatalogue ? plan.CatalogueFingerprint : last?.CatalogueFingerprint;
-            state = _stateStore.Load();
-            state.CharacterSync[key] = new CharacterPushRecord(fingerprint, DateTimeOffset.Now, result.Accepted, Characters: outcomes, CatalogueFingerprint: catalogueFingerprint);
-            _stateStore.Save(state);
+            RecordCharacterPush(key, new CharacterPushRecord(fingerprint, DateTimeOffset.Now, result.Accepted, Characters: outcomes, CatalogueFingerprint: catalogueFingerprint));
             _logger.Info(
                 $"Character push for {guildId} {install.FlavourPath}: {result.Accepted} accepted, {result.Rejected.Count} rejected");
             return (true, true, false, null);
@@ -2660,11 +2724,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var message = ex.StatusCode == HttpStatusCode.Forbidden
                 ? "Your account can't sync this guild."
                 : ex.Body ?? ex.Message;
-            state = _stateStore.Load();
-            state.CharacterSync[key] = plan is null
+            RecordCharacterPush(key, plan is null
                 ? new CharacterPushRecord(fingerprint, DateTimeOffset.Now, 0, message)
-                : new CharacterPushRecord(fingerprint, DateTimeOffset.Now, 0, message, last?.Characters, last?.CatalogueFingerprint);
-            _stateStore.Save(state);
+                : new CharacterPushRecord(fingerprint, DateTimeOffset.Now, 0, message, last?.Characters, last?.CatalogueFingerprint));
             return (true, false, false, message);
         }
         catch (StewardThrottledException)
@@ -2684,23 +2746,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void RecordCharacterPush(string key, CharacterPushRecord record) => _stateStore.Update(state =>
+    {
+        state.CharacterSync[key] = record;
+        return state;
+    });
+
     private string ResolveBatchId(AppState state, string key, string fingerprint)
     {
         var pending = state.CharacterSyncBatches.GetValueOrDefault(key);
         var batchId = CharacterPushGate.ResolveBatchId(pending, fingerprint, Guid.NewGuid().ToString());
-        state.CharacterSyncBatches[key] = new CharacterSyncBatch(fingerprint, batchId);
-        _stateStore.Save(state);
+        _stateStore.Update(current =>
+        {
+            current.CharacterSyncBatches[key] = new CharacterSyncBatch(fingerprint, batchId);
+            return current;
+        });
         return batchId;
     }
 
     internal static SavedVariablesSnapshot? ReadStewardSavedVariables(string flavourPath, string? productCode) =>
         ForeverLaunch.ReadsCharacters(productCode, DateTimeOffset.Now) ? StewardSavedVariables.Read(flavourPath) : null;
 
-    private IReadOnlyList<string> RoutedGuildIds(WowInstallViewModel install)
+    private static IReadOnlyList<string> RoutedGuildIds(WowInstall install, IReadOnlyList<CharacterPushTarget> targets, string? guildId)
     {
         try
         {
-            return ReadStewardSavedVariables(install.FlavourPath, install.Install.ProductCode) is { } snapshot ? [.. CharacterRoutes(snapshot).Select(route => route.GuildId)] : [];
+            return ReadStewardSavedVariables(install.FlavourPath, install.ProductCode) is { } snapshot
+                ? [.. CharacterPushRouting.Route(snapshot, targets, guildId).Select(route => route.GuildId)]
+                : [];
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException)
         {
@@ -2728,9 +2801,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void RefreshClients()
+    private Task RefreshClientsAsync() =>
+        _clientsRefresh is { IsCompleted: false } running ? running : _clientsRefresh = SnapshotClientsAsync();
+
+    private async Task SnapshotClientsAsync()
     {
-        var clients = WowClient.Snapshot();
+        var clients = await Task.Run(WowClient.Snapshot).ConfigureAwait(true);
         foreach (var install in Installs)
         {
             install.RefreshClientRunning(clients);
@@ -2817,30 +2893,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(GetAddonsVisibility));
     }
 
-    private void SyncCharacterSyncRows()
+    private void SyncCharacterSyncRows() => SyncCharacterSyncRowsAsync().LogFailures(_logger, "Listing character sync status");
+
+    private async Task SyncCharacterSyncRowsAsync()
     {
+        var generation = ++_characterRowsGeneration;
         if (!CanPushCharacters)
         {
             CharacterSyncRows.Clear();
             return;
         }
 
-        var known =new HashSet<string>(Installs.Select(install => install.FlavourPath), StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(Installs.Select(install => install.FlavourPath), StringComparer.OrdinalIgnoreCase);
         foreach (var gone in CharacterSyncRows.Where(row => !known.Contains(row.FlavourPath)).ToList())
         {
             CharacterSyncRows.Remove(gone);
         }
 
+        var wanted = Installs.Where(NeedsCharacterRow).ToList();
+        var targets = CharacterPushTargets();
+        var guildId = _guildId;
+        var routes = wanted.Count == 0
+            ? []
+            : await Task.Run(() => wanted.ConvertAll(install => (Install: install, Routed: RoutedGuildIds(install.Install, targets, guildId)))).ConfigureAwait(true);
+        if (generation != _characterRowsGeneration)
+        {
+            return;
+        }
+
         var state = _stateStore.Load();
-        foreach (var install in Installs)
+        foreach (var (install, routed) in routes.Where(route => NeedsCharacterRow(route.Install)))
         {
             var existing = CharacterSyncRows.FirstOrDefault(r => r.FlavourPath == install.FlavourPath);
-            if (existing is not null && _characterRowsGuildId == _guildId)
-            {
-                continue;
-            }
-
-            var routed = RoutedGuildIds(install);
             var error = routed
                 .Select(guildId => state.CharacterSync.GetValueOrDefault(AppStateStore.CharacterSyncKey(guildId, install.FlavourPath))?.Error)
                 .FirstOrDefault(message => message is not null);
@@ -2855,8 +2939,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         }
 
-        _characterRowsGuildId = _guildId;
+        _characterRowsGuildId = guildId;
     }
+
+    private bool NeedsCharacterRow(WowInstallViewModel install) =>
+        _characterRowsGuildId != _guildId || !CharacterSyncRows.Any(row => row.FlavourPath == install.FlavourPath);
 
     private void RebuildAddonChannels()
     {
@@ -2885,7 +2972,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _stateStore.Save(_stateStore.Load() with { MinimizeToTray = value });
+        _stateStore.Update(state => state with { MinimizeToTray = value });
     }
 
     partial void OnCloseToTrayChanged(bool value)
@@ -2895,7 +2982,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _stateStore.Save(_stateStore.Load() with { CloseToTray = value });
+        _stateStore.Update(state => state with { CloseToTray = value });
     }
 
     partial void OnCurseForgeEnabledChanged(bool value)
@@ -2905,7 +2992,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _stateStore.Save(_stateStore.Load() with { CurseForgeEnabled = value });
+        _stateStore.Update(state => state with { CurseForgeEnabled = value });
         ReconcileFeatureGating();
         foreach (var install in Installs)
         {
@@ -2915,10 +3002,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(UpdateAllVisibility));
         OnPropertyChanged(nameof(AdoptAllVisibility));
         OnPropertyChanged(nameof(AdoptAllAccessibleName));
-        _ = EvaluateCurseForgeDefaultHandlerAsync();
+        EvaluateCurseForgeDefaultHandlerAsync().LogFailures(_logger, "CurseForge link handler check");
         if (value && IsCurseForgeEnabled)
         {
-            _ = ProbeAddedProviderAddonsAsync([.. VisibleAddons().Where(addon => addon.IsCurseForge), .. AllProviderAddons()]);
+            ProbeAddedProviderAddonsAsync([.. VisibleAddons().Where(addon => addon.IsCurseForge), .. AllProviderAddons()])
+                .LogFailures(_logger, "Checking CurseForge addons");
         }
     }
 
@@ -2935,7 +3023,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             2 => "never",
             _ => "out-of-game",
         };
-        _stateStore.Save(_stateStore.Load() with { AutoUpdate = auto });
+        _stateStore.Update(state => state with { AutoUpdate = auto });
     }
 
     partial void OnStartWithWindowsChanged(bool value)
@@ -2947,7 +3035,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (AppInfo.IsPackaged)
         {
-            _ = SetStartupTaskAsync(value);
+            SetStartupTaskAsync(value).LogFailures(_logger, "Changing the start with Windows setting");
             return;
         }
 
@@ -3012,7 +3100,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             () => IsCurseForgeEnabled,
             ShowChannelDialogFor,
             ConfirmUninstallAsync,
-            install => _ = ConfirmRemoveInstallAsync(install.FlavourPath),
+            install => ConfirmRemoveInstallAsync(install.FlavourPath).LogFailures(_logger, $"Removing install {install.FlavourPath}"),
             OnClientExited,
             (addonId, wowInstall) => string.Equals(addonId, StewardGuidesAddon.AddonId, StringComparison.OrdinalIgnoreCase)
                 ? RestedXp.RewriteAfterInstallAsync(wowInstall)
@@ -3023,7 +3111,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             IsAddedByUser = isAddedByUser,
         };
-        viewModel.OpenAddonSettings = row => _ = AddonSettings.OpenAsync(row);
+        viewModel.OpenAddonSettings = row => AddonSettings.OpenAsync(row).LogFailures(_logger, $"Opening settings for {row.AddonId}");
         viewModel.ConfirmCascadeUninstall = ConfirmCascadeUninstallAsync;
         viewModel.AddonsUninstalled = ShowUninstallUndo;
         viewModel.SetIsAdmin(IsAdminFor);
@@ -3041,6 +3129,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnInstallRowsChanged(object? sender, EventArgs e)
     {
+        if (!_rowsChangeQueued)
+        {
+            _rowsChangeQueued = _platform.TryEnqueue(ApplyRowsChange);
+        }
+    }
+
+    private void ApplyRowsChange()
+    {
+        _rowsChangeQueued = false;
+        if (IsDisposed)
+        {
+            return;
+        }
+
         var hidden = _stateStore.Load().HiddenAddons.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var install in Installs)
         {
@@ -3055,9 +3157,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         RestedXp.Confirm(install.FlavourPath);
         ClearForeverCopyClientRunning();
-        _ = NotifySavedVariablesChangedAsync();
-        _ = AutoApplyAsync();
-        _ = UploadJourneysAsync();
+        NotifySavedVariablesChangedAsync().LogFailures(_logger, "Reloading saved variables");
+        AutoApplyAsync().LogFailures(_logger, "Auto-apply after the game closed");
+        QueueJourneyUpload();
     }
 
     private Task NotifySavedVariablesChangedAsync() => SavedVariablesChanged?.Invoke() ?? Task.CompletedTask;
@@ -3091,16 +3193,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RestedXp.RefreshRelativeTimes();
         SyncJourneyWatchers();
         UpdateJourneyStatus();
-        _ = UploadJourneysAsync();
-        _ = NotifySavedVariablesChangedAsync();
+        QueueJourneyUpload();
+        NotifySavedVariablesChangedAsync().LogFailures(_logger, "Reloading saved variables");
         if (!_isChecking)
         {
-            _ = RunBackgroundPassAsync();
+            RunBackgroundPassAsync().LogFailures(_logger, "Background pass");
             return;
         }
 
-        RefreshClients();
-        _ = AutoApplyAsync();
+        AutoApplyForCurrentClientsAsync().LogFailures(_logger, "Auto-apply");
+    }
+
+    private async Task AutoApplyForCurrentClientsAsync()
+    {
+        await RefreshClientsAsync().ConfigureAwait(true);
+        await AutoApplyAsync().ConfigureAwait(true);
     }
 
     private async Task<bool> RunBackgroundPassAsync()
@@ -3191,7 +3298,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task<bool> EnsureAuthorizedForAddonAsync(string flavourPath, ManagedAddon addon, CancellationToken cancellationToken)
     {
-        var result = await RecheckForActionAsync(cancellationToken).ConfigureAwait(true);
+        var result = DateTimeOffset.Now - _authorizedAt < AuthorizationReuse
+            ? AuthCheckResult.Authorized
+            : await RecheckForActionAsync(cancellationToken).ConfigureAwait(true);
         return Failure != GateFailure.ClientOutdated
             && Installs.FirstOrDefault(install => install.FlavourPath == flavourPath) is { } install
             && AddonsFor(install.Install).Any(visible => string.Equals(visible.Id, addon.Id, StringComparison.OrdinalIgnoreCase))
@@ -3207,6 +3316,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private async Task<AuthCheckResult> RecheckAuthorizationAsync(CancellationToken cancellationToken)
     {
         _lastAuthCheck = DateTimeOffset.Now;
+        _authorizedAt = default;
         try
         {
             var me = await _stewardClient.GetMeAsync(cancellationToken).ConfigureAwait(true);
@@ -3260,9 +3370,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             AvatarUri = !IsScreenshot && Uri.TryCreate(me.User.AvatarUrl, UriKind.Absolute, out var avatar) ? avatar : null;
             IsAuthorized = true;
-            _ = EvaluateCurseForgeDefaultHandlerAsync();
+            EvaluateCurseForgeDefaultHandlerAsync().LogFailures(_logger, "CurseForge link handler check");
             SetGuilds(me.Guilds, guild);
-            _ = RunGuildPromptAsync();
+            RunGuildPromptAsync().LogFailures(_logger, "Guild prompt");
             if (Failure != GateFailure.ClientOutdated)
             {
                 StatusMessage = null;
@@ -3289,15 +3399,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 SyncCharacterSyncRows();
                 OnPropertyChanged(nameof(CanPushCharacters));
                 OnPropertyChanged(nameof(SyncVisibility));
-                _ = SavedVariablesWrittenAsync();
+                SavedVariablesWrittenAsync().LogFailures(_logger, "Pushing saved variables");
             }
 
             if (_journeyUploader.IsBlocked || !previousFeatures.SetEquals(_features) || previousPushTargets != CharacterPushTargetsKey())
             {
                 _journeyUploader.Unblock();
-                _ = UploadJourneysAsync();
+                QueueJourneyUpload();
             }
 
+            _authorizedAt = DateTimeOffset.Now;
             _logger.Info($"/api/me recheck: authorized, role={Role}, {_features.Count} feature(s)");
             return AuthCheckResult.Authorized;
         }
@@ -3351,13 +3462,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StatusMessage = null;
         IsSignedIn = false;
         Failure = failure;
-        _ = EvaluateCurseForgeDefaultHandlerAsync();
+        EvaluateCurseForgeDefaultHandlerAsync().LogFailures(_logger, "CurseForge link handler check");
         if (signedOut is not null)
         {
-            foreach (var install in installs)
-            {
-                GuildRosterSync.WriteIfChanged(install, signedOut, _stateStore, logger: _logger);
-            }
+            WriteSignedOutSyncFilesAsync(installs, signedOut).LogFailures(_logger, "Writing the signed-out StewardSync.lua");
         }
 
         PropagateAuthorized();
@@ -3369,6 +3477,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ResetInstalls()
     {
         _recheckTimer?.Stop();
+        _authorizedAt = default;
+        _installsGeneration++;
         _startInstallsDiscovered = false;
         DisposeInstalls();
         _status.Clear();

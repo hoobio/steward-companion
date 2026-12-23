@@ -47,6 +47,17 @@ public sealed partial class AddonTable : UserControl
         nameof(AddonRowViewModel.IsPendingUpdate),
     ];
 
+    private sealed class RowState
+    {
+        public INotifyPropertyChanged? Item { get; set; }
+
+        public RowNeeds Needs { get; set; }
+    }
+
+    private readonly record struct RowNeeds(double Name, double Version, double VersionPair, double Channel, double Source, double Status);
+
+    private readonly record struct ColumnWidths(double Name, double Version, double Channel, double Source, double Status, bool IsCompact);
+
     private const int NameIndex = 1;
     private const double NameMinWidth = 80;
     private const int ChannelIndex = 3;
@@ -57,16 +68,13 @@ public sealed partial class AddonTable : UserControl
     private const int VersionIndex = 2;
     private const double VersionLineSpacing = 4;
 
-    private readonly Dictionary<Border, INotifyPropertyChanged?> _tableRows = [];
+    private readonly Dictionary<Border, RowState> _tableRows = [];
+    private readonly HashSet<Border> _changedRows = [];
     private readonly TextBlock _versionMeasure = new() { TextWrapping = TextWrapping.NoWrap };
     private readonly TextBlock _releasedMeasure = new() { TextWrapping = TextWrapping.NoWrap };
-    private readonly Dictionary<Border, double> _versionNeeds = [];
-    private double _nameNeed;
-    private double _versionCellNeed;
-    private double _channelNeed;
-    private double _sourceNeed;
-    private double _statusWidth;
-    private bool _needsQueued;
+    private RowNeeds _tableNeeds;
+    private ColumnWidths _widths;
+    private DispatcherPriority? _refreshQueued;
 
     public AddonTable() => InitializeComponent();
 
@@ -81,8 +89,6 @@ public sealed partial class AddonTable : UserControl
         get => GetValue(RowsProperty);
         set => SetValue(RowsProperty, value);
     }
-
-    private double VersionFloor => _versionNeeds.Values.DefaultIfEmpty().Max();
 
     private static Grid Cells(Border row) => (Grid)row.Child!;
 
@@ -143,71 +149,111 @@ public sealed partial class AddonTable : UserControl
         return need;
     }
 
-    private IEnumerable<Border> AllRows() => _tableRows.Keys.Append(TableHeader);
+    private RowNeeds MeasureNeeds(Border row) => new(
+        MeasureColumnContent(row, NameIndex),
+        MeasureVersionCell(row),
+        MeasureVersionPair(row),
+        MeasureColumnContent(row, ChannelIndex),
+        MeasureColumnContent(row, SourceIndex),
+        MeasureColumnContent(row, StatusIndex));
 
-    private void QueueNeeds()
+    private void QueueRefresh(DispatcherPriority priority)
     {
-        if (!_needsQueued)
+        if (_refreshQueued is { } queued && queued >= priority)
         {
-            _needsQueued = true;
-            Dispatcher.UIThread.Post(RefreshNeeds);
+            return;
         }
+
+        _refreshQueued = priority;
+        Dispatcher.UIThread.Post(RefreshNeeds, priority);
     }
 
     private void RefreshNeeds()
     {
-        _needsQueued = false;
-        double version = 0, channel = 0, source = 0, status = 0;
-        var names = new List<double>();
-        foreach (var row in AllRows())
+        if (_refreshQueued is null)
         {
-            names.Add(MeasureColumnContent(row, NameIndex));
-            version = Math.Max(version, MeasureVersionCell(row));
-            channel = Math.Max(channel, MeasureColumnContent(row, ChannelIndex));
-            source = Math.Max(source, MeasureColumnContent(row, SourceIndex));
-            status = Math.Max(status, MeasureColumnContent(row, StatusIndex));
+            return;
         }
 
-        var name = ColumnFit.TypicalMax(names);
-        if (name != _nameNeed || version != _versionCellNeed || channel != _channelNeed || source != _sourceNeed || status != _statusWidth)
+        _refreshQueued = null;
+        foreach (var row in _changedRows)
         {
-            (_nameNeed, _versionCellNeed, _channelNeed, _sourceNeed, _statusWidth) = (name, version, channel, source, status);
-            ApplyColumnsToAll();
+            _tableRows[row].Needs = MeasureNeeds(row);
+        }
+
+        List<RowNeeds> needs = [.. _tableRows.Values.Select(state => state.Needs), MeasureNeeds(TableHeader)];
+        _tableNeeds = new RowNeeds(
+            ColumnFit.TypicalMax([.. needs.Select(need => need.Name)]),
+            needs.Max(need => need.Version),
+            needs.Max(need => need.VersionPair),
+            needs.Max(need => need.Channel),
+            needs.Max(need => need.Source),
+            needs.Max(need => need.Status));
+
+        Border[] changed = [.. _changedRows];
+        _changedRows.Clear();
+        if (!UpdateWidths())
+        {
+            foreach (var row in changed)
+            {
+                ApplyWidths(row);
+            }
         }
     }
 
     private void OnRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is null || !WidthNeutralProperties.Contains(e.PropertyName))
+        if (e.PropertyName is not null && WidthNeutralProperties.Contains(e.PropertyName))
         {
-            QueueNeeds();
+            return;
         }
+
+        foreach (var (row, state) in _tableRows)
+        {
+            if (ReferenceEquals(state.Item, sender))
+            {
+                _changedRows.Add(row);
+            }
+        }
+
+        // Below input and render, so a burst of row updates costs one pass and never delays a click.
+        QueueRefresh(DispatcherPriority.Background);
     }
 
-    private void ApplyColumnsToAll()
+    private bool UpdateWidths()
     {
-        foreach (var row in AllRows().ToList())
+        var widths = ComputeWidths();
+        if (widths == _widths)
         {
-            ApplyColumns(row);
+            return false;
         }
+
+        _widths = widths;
+        ApplyWidths(TableHeader);
+        foreach (var row in _tableRows.Keys.ToList())
+        {
+            ApplyWidths(row);
+        }
+
+        return true;
     }
 
-    private void ApplyColumns(Border row)
+    private ColumnWidths ComputeWidths()
     {
-        var cells = Cells(row);
+        var cells = Cells(TableHeader);
         var columns = cells.ColumnDefinitions;
-        var space = TableBody.Bounds.Width - row.Padding.Left - row.Padding.Right - cells.ColumnSpacing * (columns.Count - 1)
+        var space = TableBody.Bounds.Width - TableHeader.Padding.Left - TableHeader.Padding.Right - cells.ColumnSpacing * (columns.Count - 1)
             - columns[0].Width.Value - columns[OverflowIndex].Width.Value;
-        var needName = Math.Max(_nameNeed, NameMinWidth);
+        var needName = Math.Max(_tableNeeds.Name, NameMinWidth);
         var shown = TableColumns.ToList();
-        while (shown.Count > 1 && needName + _statusWidth + shown.Sum(column => Math.Max(DefaultWidth(column.Id), column.MinWidth)) > space)
+        while (shown.Count > 1 && needName + _tableNeeds.Status + shown.Sum(column => Math.Max(DefaultWidth(column.Id), column.MinWidth)) > space)
         {
             shown.RemoveAt(shown.Count - 1);
         }
 
         var applied = shown.ToDictionary(column => column.Id, column => Math.Max(DefaultWidth(column.Id), column.MinWidth));
         var needVersion = applied["version"];
-        var pool = space - _statusWidth - applied.Where(pair => pair.Key != "version").Sum(pair => pair.Value);
+        var pool = space - _tableNeeds.Status - applied.Where(pair => pair.Key != "version").Sum(pair => pair.Value);
         double name;
         if (needName + needVersion <= pool)
         {
@@ -216,7 +262,7 @@ public sealed partial class AddonTable : UserControl
         }
         else
         {
-            var budget = Math.Max(0, space - _statusWidth - NameMinWidth);
+            var budget = Math.Max(0, space - _tableNeeds.Status - NameMinWidth);
             foreach (var id in ShrinkOrder.Where(applied.ContainsKey))
             {
                 var excess = applied.Values.Sum() - budget;
@@ -228,41 +274,57 @@ public sealed partial class AddonTable : UserControl
                 applied[id] = Math.Max(TableColumns.First(column => column.Id == id).MinWidth, applied[id] - excess);
             }
 
-            name = Math.Max(NameMinWidth, space - _statusWidth - applied.Values.Sum());
+            name = Math.Max(NameMinWidth, space - _tableNeeds.Status - applied.Values.Sum());
         }
 
+        return new ColumnWidths(
+            name,
+            applied.GetValueOrDefault("version"),
+            applied.GetValueOrDefault("channel"),
+            applied.GetValueOrDefault("source"),
+            _tableNeeds.Status,
+            !applied.ContainsKey(CompactColumnId));
+    }
+
+    private void ApplyWidths(Border row)
+    {
+        var columns = Cells(row).ColumnDefinitions;
         columns[NameIndex].MinWidth = NameMinWidth;
-        columns[NameIndex].Width = new GridLength(name);
-        columns[StatusIndex].Width = new GridLength(_statusWidth);
-        foreach (var (id, index, _) in TableColumns)
+        columns[NameIndex].Width = new GridLength(_widths.Name);
+        columns[VersionIndex].Width = new GridLength(_widths.Version);
+        columns[ChannelIndex].Width = new GridLength(_widths.Channel);
+        columns[SourceIndex].Width = new GridLength(_widths.Source);
+        columns[StatusIndex].Width = new GridLength(_widths.Status);
+        if (!_tableRows.TryGetValue(row, out var state) || state.Item is not IAddonTableRow item)
         {
-            columns[index].Width = new GridLength(applied.GetValueOrDefault(id));
+            return;
         }
 
-        if (row.DataContext is IAddonTableRow item && row != TableHeader)
+        item.IsCompact = _widths.IsCompact;
+        if (item is AddonRowViewModel managed)
         {
-            item.IsCompact = !applied.ContainsKey(CompactColumnId);
+            managed.IsVersionStacked = state.Needs.VersionPair > _widths.Version;
         }
-
-        FitVersion(row);
     }
 
     private double DefaultWidth(string id) => id switch
     {
-        "version" => Math.Max(VersionFloor, _versionCellNeed),
-        "channel" => _channelNeed,
-        _ => _sourceNeed,
+        "version" => Math.Max(_tableNeeds.VersionPair, _tableNeeds.Version),
+        "channel" => _tableNeeds.Channel,
+        _ => _tableNeeds.Source,
     };
 
     private static T? Named<T>(Visual root, string name)
         where T : Control =>
         root.GetVisualDescendants().OfType<T>().FirstOrDefault(control => control.Name == name);
 
-    private void FitVersion(Border row)
+    private double MeasureVersionPair(Border row)
     {
-        if (row.DataContext is not AddonRowViewModel item || Named<TextBlock>(row, "VersionPair") is not { } pair || Named<TextBlock>(row, "ChangelogIcon") is not { } icon)
+        if (row.DataContext is not AddonRowViewModel { VersionPairVisibility: true } item
+            || Named<TextBlock>(row, "VersionPair") is not { } pair
+            || Named<TextBlock>(row, "ChangelogIcon") is not { } icon)
         {
-            return;
+            return 0;
         }
 
         _versionMeasure.FontFamily = pair.FontFamily;
@@ -282,18 +344,7 @@ public sealed partial class AddonTable : UserControl
         }
 
         _versionMeasure.Measure(Size.Infinity);
-        var needed = item.VersionPairVisibility
-            ? Math.Ceiling(_versionMeasure.DesiredSize.Width) + VersionLineSpacing + (item.HasChangelog ? icon.Width + VersionLineSpacing : 0)
-            : 0;
-        var floor = VersionFloor;
-        _versionNeeds[row] = needed;
-        if (VersionFloor != floor)
-        {
-            ApplyColumnsToAll();
-            return;
-        }
-
-        item.IsVersionStacked = needed > Cells(row).ColumnDefinitions[VersionIndex].Width.Value;
+        return Math.Ceiling(_versionMeasure.DesiredSize.Width) + VersionLineSpacing + (item.HasChangelog ? icon.Width + VersionLineSpacing : 0);
     }
 
     private void OnVersionSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -302,7 +353,8 @@ public sealed partial class AddonTable : UserControl
         {
             if (element is Border row && _tableRows.ContainsKey(row))
             {
-                FitVersion(row);
+                _changedRows.Add(row);
+                QueueRefresh(DispatcherPriority.Default);
                 return;
             }
         }
@@ -320,30 +372,25 @@ public sealed partial class AddonTable : UserControl
     {
         if (sender is Border row && !_tableRows.ContainsKey(row))
         {
-            _tableRows[row] = null;
+            _tableRows[row] = new RowState();
             Track(row);
         }
     }
 
     private void OnRowDetached(object? sender, VisualTreeAttachmentEventArgs e)
     {
-        if (sender is not Border row || !_tableRows.Remove(row, out var item))
+        if (sender is not Border row || !_tableRows.Remove(row, out var state))
         {
             return;
         }
 
-        if (item is not null)
+        if (state.Item is not null)
         {
-            item.PropertyChanged -= OnRowPropertyChanged;
+            state.Item.PropertyChanged -= OnRowPropertyChanged;
         }
 
-        QueueNeeds();
-        var floor = VersionFloor;
-        _versionNeeds.Remove(row);
-        if (VersionFloor != floor)
-        {
-            ApplyColumnsToAll();
-        }
+        _changedRows.Remove(row);
+        QueueRefresh(DispatcherPriority.Default);
     }
 
     private void OnRowDataContextChanged(object? sender, EventArgs e)
@@ -356,26 +403,32 @@ public sealed partial class AddonTable : UserControl
 
     private void Track(Border row)
     {
-        if (_tableRows[row] is { } previous)
+        var state = _tableRows[row];
+        if (state.Item is not null)
         {
-            previous.PropertyChanged -= OnRowPropertyChanged;
+            state.Item.PropertyChanged -= OnRowPropertyChanged;
         }
 
-        var item = row.DataContext as INotifyPropertyChanged;
-        if (item is not null)
+        state.Item = row.DataContext as INotifyPropertyChanged;
+        if (state.Item is not null)
         {
-            item.PropertyChanged += OnRowPropertyChanged;
+            state.Item.PropertyChanged += OnRowPropertyChanged;
         }
 
-        _tableRows[row] = item;
-        ApplyColumns(row);
-        QueueNeeds();
+        ApplyWidths(row);
+        _changedRows.Add(row);
+        QueueRefresh(DispatcherPriority.Default);
     }
 
     private void OnTableSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        ApplyColumnsToAll();
-        QueueNeeds();
+        if (e.PreviousSize.Width == 0)
+        {
+            _changedRows.UnionWith(_tableRows.Keys);
+            QueueRefresh(DispatcherPriority.Default);
+        }
+
+        UpdateWidths();
     }
 
     private T? DataItem<T>(object? sender, string handler)

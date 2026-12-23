@@ -1,3 +1,5 @@
+using System.Reflection;
+
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
@@ -27,6 +29,33 @@ public sealed class ShellTests(AvaloniaSession session)
 
         Assert.IsType<HomePage>(window.CurrentPage);
     });
+
+    [Fact]
+    public void Ending_the_session_writes_the_pending_state_before_the_message_returns() => session.Run(() =>
+    {
+        using var host = session.NewHost();
+        var window = host.Services.GetRequiredService<MainWindow>();
+        typeof(MainWindow).GetField("_quitting", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, true);
+        var store = host.Services.GetRequiredService<AppStateStore>();
+        store.Flush();
+        var statePath = Path.Combine(host.Services.GetRequiredService<AppDataFolder>().Path, "state.json");
+        var block = Directory.CreateDirectory(statePath + ".tmp").FullName;
+        store.Update(state => state with { GuildId = "last-change" });
+        store.Flush(TimeSpan.FromSeconds(1));
+        Directory.Delete(block);
+
+        SendEndSession(window, ending: false);
+        Assert.False(File.Exists(statePath) && File.ReadAllText(statePath).Contains("last-change", StringComparison.Ordinal));
+
+        SendEndSession(window, ending: true);
+        Assert.Contains("last-change", File.ReadAllText(statePath), StringComparison.Ordinal);
+    });
+
+    private const uint EndSessionMessage = 0x16;
+
+    private static void SendEndSession(MainWindow window, bool ending) =>
+        typeof(MainWindow).GetMethod("OnWndProc", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(window, [(nint)0, EndSessionMessage, (nint)(ending ? 1 : 0), (nint)0, false]);
 
     [Fact]
     public void Main_window_carries_the_steward_icon() => session.Run(() =>

@@ -345,33 +345,158 @@ public sealed class AddonUpdaterTests : IDisposable
     }
 
     [Fact]
-    public async Task InstallAsync_WaitsForAddOnsWriteLock_BeforeTouchingFolders()
+    public async Task InstallAsync_ExtractsWhileAnotherWriterHoldsTheLock_AndSwapsAfterIt()
     {
         var (updater, _, addOnsPath, sha256) = await QuestieSetupAsync("QuestieDB/QuestieDB.toc", "Questie/Questie.toc");
         WriteInstalled(addOnsPath, "Questie", "Questie.toc");
         var release = new AddonRelease("v2", QuestieZip.ToString(), sha256, 0, DateTimeOffset.UtcNow, Folders: ["QuestieDB", "Questie"]);
-        using var held = new ManualResetEventSlim();
-        using var releaseHolder = new ManualResetEventSlim();
-        var holder = new Thread(() =>
+        var staging = AddOnsStaging.ParentFor(addOnsPath);
+        bool Staged() => Directory.Exists(staging) && Directory.EnumerateFiles(staging, "Questie.toc", SearchOption.AllDirectories).Any();
+        Task install;
+        bool staged;
+        bool stillOld;
+
+        lock (AddOnsFolder.WriteLock(addOnsPath))
         {
-            lock (AddonUpdater.AddOnsWriteLock)
-            {
-                held.Set();
-                releaseHolder.Wait();
-            }
-        });
-        holder.Start();
-        held.Wait(TestContext.Current.CancellationToken);
+            install = updater.InstallAsync(Questie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken);
+            staged = SpinWait.SpinUntil(Staged, TimeSpan.FromSeconds(10));
+            stillOld = File.Exists(Path.Combine(addOnsPath, "Questie", "stale.lua"));
+        }
 
-        var install = updater.InstallAsync(Questie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken);
-        await Task.Delay(300, TestContext.Current.CancellationToken);
-        var stillOld = File.Exists(Path.Combine(addOnsPath, "Questie", "stale.lua"));
-        releaseHolder.Set();
         await install;
-        holder.Join();
 
+        Assert.True(staged);
         Assert.True(stillOld);
         Assert.False(File.Exists(Path.Combine(addOnsPath, "Questie", "stale.lua")));
+        Assert.False(Directory.Exists(staging));
+    }
+
+    [Fact]
+    public async Task InstallAsync_IsNotBlockedByAWriterInAnotherAddOnsFolder()
+    {
+        var (updater, _, addOnsPath, sha256) = await QuestieSetupAsync("Questie/Questie.toc");
+        var release = new AddonRelease("v2", QuestieZip.ToString(), sha256, 0, DateTimeOffset.UtcNow);
+        bool finished;
+
+        lock (AddOnsFolder.WriteLock(Path.Combine(_tempDir, "Other", "AddOns")))
+        {
+            var install = updater.InstallAsync(Questie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken);
+            finished = SpinWait.SpinUntil(() => install.IsCompletedSuccessfully, TimeSpan.FromSeconds(10));
+        }
+
+        Assert.True(finished);
+    }
+
+    [Fact]
+    public async Task InstallAsync_DoesNoWorkOnTheCallersThread()
+    {
+        var (_, inner, addOnsPath, sha256) = await QuestieSetupAsync("Questie/Questie.toc");
+        var handler = new ThreadRecordingHandler(inner);
+        var updater = new AddonUpdater(new HttpClient(handler));
+        var release = new AddonRelease("v2", QuestieZip.ToString(), sha256, 0, DateTimeOffset.UtcNow);
+        var caller = 0;
+        Task? install = null;
+        var thread = new Thread(() =>
+        {
+            caller = Environment.CurrentManagedThreadId;
+            install = updater.InstallAsync(Questie, "release", release, addOnsPath, null, CancellationToken.None);
+            install.Wait();
+        });
+
+        thread.Start();
+        thread.Join();
+        await install!;
+
+        Assert.NotEqual(caller, handler.ThreadId);
+    }
+
+    private sealed class ThreadRecordingHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public int ThreadId { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            ThreadId = Environment.CurrentManagedThreadId;
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    private sealed class FlakyHandler(int failures, Func<HttpResponseMessage> fail, HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            ++Requests <= failures ? Task.FromResult(fail()) : base.SendAsync(request, cancellationToken);
+    }
+
+    private sealed class ErrorCountingLogger : Microsoft.Extensions.Logging.ILogger<AddonUpdater>
+    {
+        private int _errors;
+
+        public int Errors => _errors;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Error)
+            {
+                Interlocked.Increment(ref _errors);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(2, true, 3)]
+    [InlineData(3, false, 3)]
+    public async Task InstallAsync_TransientDownloadErrors_AreRetriedAndLoggedOnlyWhenTheInstallFails(int failures, bool installs, int requests)
+    {
+        var (_, inner, addOnsPath, sha256) = await QuestieSetupAsync("Questie/Questie.toc");
+        var handler = new FlakyHandler(failures, () => failures == 2 ? throw new HttpIOException(HttpRequestError.ResponseEnded) : new HttpResponseMessage(HttpStatusCode.BadGateway), inner);
+        var logger = new ErrorCountingLogger();
+        var updater = new AddonUpdater(new HttpClient(handler), logger) { RetryDelay = (_, _) => Task.CompletedTask };
+        var release = new AddonRelease("v2", QuestieZip.ToString(), sha256, 0, DateTimeOffset.UtcNow);
+
+        var error = await Record.ExceptionAsync(() => updater.InstallAsync(Questie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken));
+
+        Assert.Equal(installs, error is null);
+        Assert.Equal(installs, File.Exists(Path.Combine(addOnsPath, "Questie", "Questie.toc")));
+        Assert.Equal(installs ? 0 : 1, logger.Errors);
+        Assert.Equal(requests, handler.Requests);
+    }
+
+    [Fact]
+    public async Task InstallRefetchingOn404Async_RecoveredFrom404_LogsNoError()
+    {
+        var (handler, _, addon, stale, addOnsPath) = await RepublishedSetupAsync(manifestHasNewBuild: true);
+        var logger = new ErrorCountingLogger();
+
+        await new AddonUpdater(new HttpClient(handler), logger).InstallRefetchingOn404Async(addon, "release", stale, addOnsPath, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, logger.Errors);
+    }
+
+    private sealed class ProgressRecorder : IProgress<double>
+    {
+        public List<double> Values { get; } = [];
+
+        public void Report(double value) => Values.Add(value);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_ReportsProgressAtMostOncePerPercentAndAlwaysTheEnd()
+    {
+        var payload = new byte[81920 * 300 + 1];
+        var progress = new ProgressRecorder();
+
+        await AddonUpdater.DownloadAsync(
+            new HttpClient(new ZipBytesStubHandler(QuestieZip, payload)), QuestieZip, Path.Combine(_tempDir, "big.zip"), payload.Length, progress, TestContext.Current.CancellationToken);
+
+        Assert.InRange(progress.Values.Count, 2, 101);
+        Assert.Equal(1, progress.Values[^1]);
     }
 
     [Fact]
@@ -449,20 +574,34 @@ public sealed class AddonUpdaterTests : IDisposable
     }
 
     [Fact]
-    public async Task InstallAsync_CurseForgeZipWithForeignFolder_IsRefused_AndNothingWritten()
+    public async Task InstallAsync_CurseForgeZipWithForeignFolder_InstallsAndReplacesIt()
     {
         var (updater, handler, addOnsPath, _) = await QuestieSetupAsync("Questie/Questie.toc", "HoobiScripts/HoobiScripts.toc");
         WriteInstalled(addOnsPath, "Questie", "Questie.toc");
         WriteInstalled(addOnsPath, "HoobiScripts", "HoobiScripts.toc");
         var release = new AddonRelease("v2", QuestieZip.ToString(), null, handler.Size, DateTimeOffset.UtcNow, Folders: ["Questie"]);
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => updater.InstallAsync(CurseForgeQuestie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken, ["hoobiscripts"]));
+        var folders = await updater.InstallAsync(CurseForgeQuestie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken, ["hoobiscripts"]);
 
-        Assert.Contains("HoobiScripts", ex.Message, StringComparison.Ordinal);
-        Assert.True(File.Exists(Path.Combine(addOnsPath, "Questie", "stale.lua")));
+        Assert.Equal(["Questie", "HoobiScripts"], folders);
+        Assert.False(File.Exists(Path.Combine(addOnsPath, "Questie", "stale.lua")));
+        Assert.False(File.Exists(Path.Combine(addOnsPath, "HoobiScripts", "stale.lua")));
+        Assert.Equal("## Version: 2",File.ReadAllText(Path.Combine(addOnsPath, "HoobiScripts", "HoobiScripts.toc")));
+    }
+
+    [Fact]
+    public async Task InstallAsync_ListedForeignFolderTheZipDoesNotShip_IsLeftAloneAndNotRecorded()
+    {
+        var (updater, _, addOnsPath, sha256) = await QuestieSetupAsync("Questie/Questie.toc");
+        WriteInstalled(addOnsPath, "HoobiScripts", "HoobiScripts.toc");
+        WriteInstalled(addOnsPath, "QuestieOld", "QuestieOld.toc");
+        var release = new AddonRelease("v2", QuestieZip.ToString(), sha256, 0, DateTimeOffset.UtcNow, Folders: ["Questie", "HoobiScripts", "QuestieOld"]);
+
+        var folders = await updater.InstallAsync(Questie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken, ["hoobiscripts"]);
+
+        Assert.Equal(["Questie", "QuestieOld"], folders);
         Assert.True(File.Exists(Path.Combine(addOnsPath, "HoobiScripts", "stale.lua")));
-        Assert.Equal("## Version: 1", File.ReadAllText(Path.Combine(addOnsPath, "HoobiScripts", "HoobiScripts.toc")));
+        Assert.False(Directory.Exists(Path.Combine(addOnsPath, "QuestieOld")));
     }
 
     [Fact]
@@ -782,16 +921,15 @@ public sealed class AddonUpdaterTests : IDisposable
     }
 
     [Fact]
-    public async Task InstallAsync_DirectReleaseShippingAForeignFolder_IsRefused()
+    public async Task InstallAsync_DirectReleaseShippingAForeignFolder_ReplacesIt()
     {
         var (updater, handler, addOnsPath, _) = await QuestieSetupAsync("Questie/Questie.toc", "HoobiScripts/HoobiScripts.toc");
         WriteInstalled(addOnsPath, "HoobiScripts", "HoobiScripts.toc");
         var release = new AddonRelease("v2", QuestieZip.ToString(), null, handler.Size, DateTimeOffset.UtcNow) { DirectFileId = 1 };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => updater.InstallAsync(CurseForgeQuestie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken, ["HoobiScripts"]));
+        await updater.InstallAsync(CurseForgeQuestie, "release", release, addOnsPath, null, TestContext.Current.CancellationToken, ["HoobiScripts"]);
 
-        Assert.True(File.Exists(Path.Combine(addOnsPath, "HoobiScripts", "stale.lua")));
+        Assert.False(File.Exists(Path.Combine(addOnsPath, "HoobiScripts", "stale.lua")));
     }
 
     [Fact]

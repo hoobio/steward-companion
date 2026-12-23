@@ -486,10 +486,9 @@ public sealed class JourneyUploader(StewardClient client, AppStateStore store, F
         }
     }
 
-    private void Save(string path, Func<JourneyUploadRecord, JourneyUploadRecord> update)
+    private void Save(string path, Func<JourneyUploadRecord, JourneyUploadRecord> update) => store.Update(state =>
     {
-        var state = store.Load();
         state.JourneyUploads[path] = update(state.JourneyUploads.GetValueOrDefault(path) ?? new JourneyUploadRecord(null, 0, default, null, null));
-        store.Save(state);
-    }
+        return state;
+    });
 }

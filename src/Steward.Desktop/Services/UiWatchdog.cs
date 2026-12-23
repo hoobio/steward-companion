@@ -7,19 +7,31 @@ using Avalonia.Threading;
 using Microsoft.Extensions.Logging;
 
 using Steward.App;
+using Steward.Core;
 using Steward.Core.Diagnostics;
 
 namespace Steward.Desktop.Services;
 
-public sealed class UiWatchdog(Window window, ILogger logger)
+public sealed class UiWatchdog(Window window, AppStateStore stateStore, ILogger logger)
 {
     public const string RestartAfterArgument = "--restart-after=";
-    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan VisibleInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan HiddenInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RenderProbeInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan WaitStep = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan StallThreshold = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan StallLogInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RestartThreshold = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan FlushLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RelaunchGuard = TimeSpan.FromMinutes(5);
-    private const int MissedBeatsBeforeRestart = 6;
 
-    private volatile int _stage;
+    private static readonly ManualResetEventSlim UiAlive = new();
+    private static readonly ManualResetEventSlim RenderAlive = new();
+
     private volatile bool _visible = true;
+    private long? _lastStallLog;
+    private int _unloggedStalls;
+    private TimeSpan _longestUnlogged;
 
     public static int? RestartedFrom(string[] args) =>
         args.FirstOrDefault(arg => arg.StartsWith(RestartAfterArgument, StringComparison.Ordinal)) is { } arg
@@ -46,60 +58,108 @@ public sealed class UiWatchdog(Window window, ILogger logger)
 
     private void Run()
     {
-        var missed = 0;
+        var sinceRenderProbe = RenderProbeInterval;
         while (true)
         {
-            _stage = 0;
-            Dispatcher.UIThread.Post(Beat);
-            Thread.Sleep(Interval);
-            while (_stage < 2)
+            var probeRender = sinceRenderProbe >= RenderProbeInterval;
+            UiAlive.Reset();
+            RenderAlive.Reset();
+            Dispatcher.UIThread.Post(() => Beat(probeRender));
+            if (!WaitFor(UiAlive, "UI thread") || (probeRender && !WaitFor(RenderAlive, "render thread")))
             {
-                if (++missed >= MissedBeatsBeforeRestart && !Debugger.IsAttached)
-                {
-                    Restart(_stage == 0 ? "UI thread" : "render thread");
-                    return;
-                }
-
-                Thread.Sleep(Interval);
+                return;
             }
 
-            missed = 0;
+            var interval = _visible ? VisibleInterval : HiddenInterval;
+            sinceRenderProbe = probeRender ? interval : sinceRenderProbe + interval;
+            Thread.Sleep(interval);
         }
     }
 
-    private void Beat()
+    private bool WaitFor(ManualResetEventSlim alive, string thread)
     {
-        _stage = 1;
+        var stalled = TimeSpan.Zero;
+        while (true)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var answered = alive.Wait(WaitStep);
+            var waited = Stopwatch.GetElapsedTime(started);
+            // A wait far over its step spans a system sleep, not a stall.
+            stalled += waited < WaitStep * 2 ? waited : WaitStep;
+            if (answered)
+            {
+                ReportStall(thread, stalled);
+                return true;
+            }
+
+            if (stalled >= RestartThreshold && !Debugger.IsAttached)
+            {
+                Restart(thread, stalled);
+                return false;
+            }
+        }
+    }
+
+    private void Beat(bool probeRender)
+    {
         _visible = window.IsVisible;
+        UiAlive.Set();
+        if (!probeRender)
+        {
+            return;
+        }
+
         if (ElementComposition.GetElementVisual(window)?.Compositor is { } compositor)
         {
             _ = ProbeRenderThreadAsync(compositor);
         }
         else
         {
-            _stage = 2;
+            RenderAlive.Set();
         }
     }
 
     // The GPU interop job runs on the render thread only once its graphics context is valid, so its completion shows both threads are alive.
-    private async Task ProbeRenderThreadAsync(Compositor compositor)
+    private static async Task ProbeRenderThreadAsync(Compositor compositor)
     {
         await compositor.TryGetCompositionGpuInterop();
-        _stage = 2;
+        RenderAlive.Set();
     }
 
-    private void Restart(string stalled)
+    private void ReportStall(string thread, TimeSpan stalled)
+    {
+        if (stalled <= StallThreshold)
+        {
+            return;
+        }
+
+        if (_lastStallLog is { } last && Stopwatch.GetElapsedTime(last) < StallLogInterval)
+        {
+            _unloggedStalls++;
+            _longestUnlogged = stalled > _longestUnlogged ? stalled : _longestUnlogged;
+            return;
+        }
+
+        var earlier = _unloggedStalls > 0 ? $"; {_unloggedStalls} more since the last report, the longest {_longestUnlogged.TotalSeconds:0.0}s" : "";
+        logger.Warn(null, $"The {thread} did not respond for {stalled.TotalSeconds:0.0}s{earlier}");
+        _lastStallLog = Stopwatch.GetTimestamp();
+        _unloggedStalls = 0;
+        _longestUnlogged = TimeSpan.Zero;
+    }
+
+    private void Restart(string thread, TimeSpan stalled)
     {
         var restarted = RestartedFrom(Environment.GetCommandLineArgs()) is not null
             && DateTime.Now - Process.GetCurrentProcess().StartTime < RelaunchGuard;
         if (restarted)
         {
-            logger.Warn(null, $"The {stalled} stopped responding again within {RelaunchGuard.TotalMinutes:0} minutes of a restart; not restarting again");
+            logger.Warn(null, $"The {thread} stopped responding again within {RelaunchGuard.TotalMinutes:0} minutes of a restart; not restarting again");
             return;
         }
 
         var mode = _visible ? StartupRegistration.NoActivateArgument : StartupRegistration.TrayArgument;
-        logger.Warn(null, $"The {stalled} stopped responding for {(Interval * MissedBeatsBeforeRestart).TotalSeconds:0}s, most likely after a GPU driver reset; restarting with {mode}");
+        logger.Err(null, $"The {thread} did not respond for {stalled.TotalSeconds:0}s; restarting with {mode}");
+        FlushState();
         try
         {
             Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { mode, $"{RestartAfterArgument}{Environment.ProcessId}" } });
@@ -111,5 +171,27 @@ public sealed class UiWatchdog(Window window, ILogger logger)
         }
 
         Process.GetCurrentProcess().Kill();
+    }
+
+    // The stalled thread can hold the state lock, so the flush gets a thread of its own and a time limit.
+    private void FlushState()
+    {
+        var flush = new Thread(() =>
+        {
+            try
+            {
+                stateStore.Flush();
+            }
+            catch (Exception e)
+            {
+                logger.Err(e, "Could not save the pending state before the restart");
+            }
+        })
+        { IsBackground = true, Name = "State flush" };
+        flush.Start();
+        if (!flush.Join(FlushLimit))
+        {
+            logger.Warn(null, $"Saving the pending state took over {FlushLimit.TotalSeconds:0}s; restarting without it");
+        }
     }
 }

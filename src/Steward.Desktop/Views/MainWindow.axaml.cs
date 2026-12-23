@@ -36,7 +36,10 @@ public sealed partial class MainWindow : Window
     private const double AccountFlyoutBottomGap = 8;
     private const double RolePillGap = 8;
 
+    private static readonly TimeSpan EndSessionFlushLimit = TimeSpan.FromSeconds(3);
+
     private readonly IServiceProvider _services;
+    private readonly AppStateStore _stateStore;
     private readonly ILogger<MainWindow> _logger;
     private readonly DispatcherTimer _submenuOpen = new();
     private readonly DispatcherTimer _submenuClose = new();
@@ -54,6 +57,7 @@ public sealed partial class MainWindow : Window
         ArgumentNullException.ThrowIfNull(viewModel);
 
         _services = services;
+        _stateStore = services.GetRequiredService<AppStateStore>();
         _logger = logger;
         ViewModel = viewModel;
         DataContext = viewModel;
@@ -1156,7 +1160,7 @@ public sealed partial class MainWindow : Window
     {
         if (!IsVisible)
         {
-            Native.TrimWorkingSet();
+            Trim();
         }
     }
 
@@ -1164,7 +1168,15 @@ public sealed partial class MainWindow : Window
     {
         if (!IsActive)
         {
-            Native.TrimWorkingSet();
+            Trim();
+        }
+    }
+
+    private void Trim()
+    {
+        if (!ViewModel.IsAnyRowBusy)
+        {
+            _ = Task.Run(Native.TrimWorkingSet);
         }
     }
 
@@ -1224,6 +1236,13 @@ public sealed partial class MainWindow : Window
         {
             trayIcon.Dispose();
         }
+
+        if (OperatingSystem.IsWindows())
+        {
+            // App detaches the lifetime from window events, so Shutdown does not close a window that opened after startup.
+            Close();
+        }
+
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.Shutdown();
@@ -1261,6 +1280,12 @@ public sealed partial class MainWindow : Window
                     QuitCompletely();
                 }
             });
+        }
+
+        // Windows may end the process as soon as this message returns, before the posted quit runs.
+        if (msg == Native.WM_ENDSESSION && wParam != 0)
+        {
+            _stateStore.Flush(EndSessionFlushLimit);
         }
 
         return 0;

@@ -106,10 +106,8 @@ public static class AccessLoss
 
             try
             {
-                lock (AddonUpdater.AddOnsWriteLock)
-                {
-                    AddonUpdater.Uninstall(AddOnsPath(entry.FlavourPath), entry.Folders);
-                }
+                var addOnsPath = AddOnsPath(entry.FlavourPath);
+                AddonUpdater.Uninstall(addOnsPath, SharedFolders.Removable(state, entry.FlavourPath, addOnsPath, [key], entry.Folders));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

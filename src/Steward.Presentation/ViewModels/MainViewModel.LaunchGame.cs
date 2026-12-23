@@ -3,6 +3,7 @@ using System.Diagnostics;
 
 using CommunityToolkit.Mvvm.Input;
 
+using Steward.App.Services;
 using Steward.Core;
 using Steward.Core.Diagnostics;
 
@@ -28,7 +29,7 @@ public sealed partial class MainViewModel
         }
 
         var otherInstalled = Installs.Select(install => install.Install.ProductCode).OfType<string>().Where(code => code != product).ToHashSet(StringComparer.Ordinal);
-        _ = Task.Run(() =>
+        Task.Run(() =>
         {
             // launch_uid only selects a product; launch <family> presses Play but always on the family's default product, so it is sent only when that default is the selected one (Battle.net 2.53.5, 21 Oct 2026).
             var defaults = ForeverDefaults.Value;
@@ -49,6 +50,6 @@ public sealed partial class MainViewModel
                 _logger.Warn(ex, "Could not start Battle.net");
                 _platform.TryEnqueue(() => StatusMessage = $"Could not start Battle.net: {ex.Message}");
             }
-        });
+        }).LogFailures(_logger, "Launching the game");
     }
 }
