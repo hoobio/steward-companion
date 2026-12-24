@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.4](https://github.com/hoobio/steward-companion/compare/v0.37.3...v0.37.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* 🐛 RestedXP guide sync can be turned off in Settings, and its row button reads Login ([d09439b](https://github.com/hoobio/steward-companion/commit/d09439baf4ca39166ad3a2980e6fb4d72f12960f))
+
 ## [0.37.3](https://github.com/hoobio/steward-companion/compare/v0.37.2...v0.37.3) (2026-12-23)
 
 
