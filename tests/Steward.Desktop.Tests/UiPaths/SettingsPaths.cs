@@ -143,6 +143,30 @@ public sealed class SettingsPaths(AvaloniaSession session)
     });
 
     [Fact]
+    public void RestedXp_sync_off_removes_the_row_Login_button_and_on_restores_it() => session.Run(() =>
+    {
+        using var world = new UiPathWorld(session, "settings-restedxp");
+        Button? Login() => world.TryFind<Button>(button => button.Content as string == "Login" && button.IsEffectivelyVisible);
+        void Toggle()
+        {
+            world.Navigate("Settings");
+            Click(world.Find<ToggleSwitch>(toggle => AutomationProperties.GetName(toggle) == "Enable RestedXP guide sync"));
+            world.Navigate("Addons");
+        }
+
+        world.Navigate("Addons");
+        WaitFor(() => Login() is not null);
+
+        Toggle();
+        WaitFor(() => Login() is null);
+        Assert.False(world.Store.Load().RestedXpEnabled);
+
+        Toggle();
+        WaitFor(() => Login() is not null);
+        Assert.True(world.Store.Load().RestedXpEnabled);
+    });
+
+    [Fact]
     public void P067_P071_P133_P134_installs_and_edit_install() => session.Run(() =>
     {
         using var world = new UiPathWorld(session, "settings-installs");
