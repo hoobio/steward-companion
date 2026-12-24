@@ -479,7 +479,7 @@
                                                 <Button
                                                     Height="32"
                                                     HorizontalAlignment="Left"
-                                                    Content="Sign in to RestedXP"
+                                                    Content="Login"
                                                     Command="{Binding RestedXpSignInCommand}"
                                                     IsVisible="{Binding RestedXpSignInVisibility}" />
                                             </Panel>

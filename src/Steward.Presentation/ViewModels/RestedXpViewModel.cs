@@ -679,6 +679,8 @@ public sealed partial class RestedXpViewModel : ObservableObject, IDisposable
         return pending;
     }
 
+    public void DismissPendingSignIn() => TakePendingSignIn()?.Close();
+
     private void ExpirePendingSignIn()
     {
         if (_pendingSignIn is not null && Clock() - _pendingSince >= PendingSignInLifetime)

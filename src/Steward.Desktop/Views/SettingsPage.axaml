@@ -208,6 +208,17 @@
                 </views:SettingsCard>
 
                 <views:SettingsCard
+                    Header="Enable RestedXP guide sync"
+                    Description="Sign in to RestedXP and keep your purchased guides up to date in game"
+                    HeaderGlyph="{StaticResource Glyph.Download}"
+                    IsVisible="{Binding RestedXpSettingVisibility}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="12">
+                        <TextBlock FontSize="{StaticResource ControlContentThemeFontSize}" VerticalAlignment="Center" Text="{Binding RestedXpEnabled, Converter={x:Static views:SettingsPage.OnOff}}" />
+                        <ToggleSwitch AutomationProperties.Name="Enable RestedXP guide sync" IsChecked="{Binding RestedXpEnabled, Mode=TwoWay}" OnContent="{x:Null}" OffContent="{x:Null}" />
+                    </StackPanel>
+                </views:SettingsCard>
+
+                <views:SettingsCard
                     Header="{Binding StartWithWindowsHeader}"
                     Description="{Binding StartWithWindowsDescription}"
                     HeaderGlyph="{StaticResource Glyph.PowerButton}"

@@ -202,6 +202,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         MinimizeToTray = state.MinimizeToTray;
         CloseToTray = state.CloseToTray;
         CurseForgeEnabled = state.CurseForgeEnabled;
+        RestedXpEnabled = state.RestedXpEnabled;
         AutoUpdateIndex = AppStateStore.ParseAutoUpdate(state.AutoUpdate) switch
         {
             AutoUpdateMode.Always => 0,
@@ -375,6 +376,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public partial bool CurseForgeEnabled { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasGuidesFeature), nameof(GuidesVisibility))]
+    public partial bool RestedXpEnabled { get; set; }
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(LiveUpdatesLiveVisibility), nameof(LiveUpdatesReconnectingVisibility), nameof(LiveUpdatesTooltip), nameof(AccountAutomationName))]
     public partial LiveUpdatesState LiveUpdatesState { get; set; }
 
@@ -476,7 +481,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private IReadOnlyList<string> VisibleChannels => IsGlobalAdmin ? AddonChannelStatus.Ordered : ["release", "pre-release"];
 
-    public bool HasGuidesFeature => _features.Contains(StewardClient.GuidesFeature);
+    public bool HasGuidesFeature => RestedXpEnabled && RestedXpSettingVisibility;
+
+    public bool RestedXpSettingVisibility => _features.Contains(StewardClient.GuidesFeature);
 
     public bool HasAddonsFeature => _features.Contains(StewardClient.AddonsFeature);
 
@@ -732,7 +739,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         foreach (var install in Installs)
         {
-            var allowed = RestedXp.IsSignedIn && HasRestedXp(install);
+            var allowed = RestedXpEnabled && RestedXp.IsSignedIn && HasRestedXp(install);
             foreach (var row in install.AddonRows.Where(row => string.Equals(row.AddonId, StewardGuidesAddon.AddonId, StringComparison.OrdinalIgnoreCase)))
             {
                 row.IsInstallGated = !allowed;
@@ -2890,6 +2897,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SyncCharacterSyncRows();
         OnPropertyChanged(nameof(IsCurseForgeEnabled));
         OnPropertyChanged(nameof(CurseForgeSettingVisibility));
+        OnPropertyChanged(nameof(RestedXpSettingVisibility));
         OnPropertyChanged(nameof(GetAddonsVisibility));
     }
 
@@ -2983,6 +2991,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _stateStore.Update(state => state with { CloseToTray = value });
+    }
+
+    partial void OnRestedXpEnabledChanged(bool value)
+    {
+        if (_isLoadingState)
+        {
+            return;
+        }
+
+        _stateStore.Update(state => state with { RestedXpEnabled = value });
+        SyncGuideInstalls();
+        if (value)
+        {
+            ResumeGuidesAsync().LogFailures(_logger, "Resuming RestedXP guide sync");
+        }
+        else
+        {
+            RestedXp.DismissPendingSignIn();
+        }
+    }
+
+    private async Task ResumeGuidesAsync()
+    {
+        await RestedXp.RefreshSessionAsync().ConfigureAwait(true);
+        await CheckGuidesAsync().ConfigureAwait(true);
     }
 
     partial void OnCurseForgeEnabledChanged(bool value)
@@ -3492,6 +3525,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _lastSyncFailure = null;
         OnPropertyChanged(nameof(IsCurseForgeEnabled));
         OnPropertyChanged(nameof(CurseForgeSettingVisibility));
+        OnPropertyChanged(nameof(RestedXpSettingVisibility));
         OnPropertyChanged(nameof(GetAddonsVisibility));
     }
 

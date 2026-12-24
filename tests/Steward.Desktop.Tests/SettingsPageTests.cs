@@ -35,7 +35,8 @@ public sealed class SettingsPageTests(AvaloniaSession session)
             AddInstall(main, temp, "_classic_beta_", "wow_classic_beta", "1.60.1.70374", "World of Warcraft: Forever - Beta"),
             AddInstall(main, temp, "_forever_", "wowf", "1.60.1.70245", "World of Warcraft: Forever"),
         };
-        ((HashSet<string>)typeof(MainViewModel).GetField("_features", Private)!.GetValue(main)!).Add("addons");
+        ((HashSet<string>)typeof(MainViewModel).GetField("_features", Private)!.GetValue(main)!).UnionWith(["addons", "guides"]);
+        typeof(MainViewModel).GetMethod("ReconcileFeatureGating", Private)!.Invoke(main, null);
         main.UserName = "Hoobi";
         main.Role = "global";
         main.AvatarUri = new Uri("avares://Steward.Desktop/Assets/Steward-256.png");
@@ -172,6 +173,21 @@ public sealed class SettingsPageTests(AvaloniaSession session)
 
         AvaloniaSession.WaitFor(() => session.Requests.Any(uri => uri.AbsoluteUri.StartsWith(manifestBase, StringComparison.Ordinal)));
         main.Installs.Remove(install);
+    });
+
+    [Fact]
+    public void Turning_RestedXP_sync_off_overrides_the_guides_feature() => session.Run(() =>
+    {
+        using var host = session.NewHost();
+        var main = host.Services.GetRequiredService<MainViewModel>();
+        ((HashSet<string>)typeof(MainViewModel).GetField("_features", Private)!.GetValue(main)!).Add("guides");
+        Assert.True(main.HasGuidesFeature);
+
+        main.RestedXpEnabled = false;
+
+        Assert.False(main.HasGuidesFeature);
+        Assert.True(main.RestedXpSettingVisibility);
+        Assert.False(host.Services.GetRequiredService<AppStateStore>().Load().RestedXpEnabled);
     });
 
     private static void Release(Window window)
