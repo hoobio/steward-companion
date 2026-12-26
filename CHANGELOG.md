@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/hoobio/steward-companion/compare/v0.37.4...v0.38.0) (2026-12-26)
+
+
+### Features
+
+* ✨ Release notes show New Features and Bug Fixes as headings ([a91d320](https://github.com/hoobio/steward-companion/commit/a91d320cc85b41d506bb6f9b13f04f47cbf1e9a8))
+
 ## [0.37.4](https://github.com/hoobio/steward-companion/compare/v0.37.3...v0.37.4) (2026-12-24)
 
 
