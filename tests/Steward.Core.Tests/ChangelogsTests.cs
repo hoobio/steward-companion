@@ -37,6 +37,14 @@ public sealed class ChangelogsTests
     }
 
     [Fact]
+    public void NotesHeadingLines_AreHeadings()
+    {
+        var blocks = Changelogs.For(Parse(""","notes":["New Features","One","Bug Fixes","Two"]"""));
+
+        Assert.Equal(["heading", "item", "heading", "item"], blocks.Select(block => block.Kind));
+    }
+
+    [Fact]
     public void EmptyChangelog_FallsBackToNotes()
     {
         var blocks = Changelogs.For(Parse(""","changelog":[],"notes":["One"]"""));

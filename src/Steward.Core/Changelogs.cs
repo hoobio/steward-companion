@@ -9,7 +9,7 @@ public static class Changelogs
             return structured;
         }
 
-        return [.. (release?.Notes ?? []).Select(line => new ChangelogBlock("item", 0, 0, [new ChangelogRun(line)]))];
+        return [.. (release?.Notes ?? []).Select(line => new ChangelogBlock(line is "New Features" or "Bug Fixes" ? "heading" : "item", line is "New Features" or "Bug Fixes" ? 3 : 0, 0, [new ChangelogRun(line)]))];
     }
 
     public static IReadOnlyList<ChangelogBlock> Combine(
