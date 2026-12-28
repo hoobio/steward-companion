@@ -45,8 +45,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private static readonly TimeSpan GuildSyncFallbackInterval = TimeSpan.FromMinutes(15);
 
-    private static readonly TimeSpan GuildEventDebounce = TimeSpan.FromSeconds(2);
-
     private static readonly TimeSpan AccessEventDebounce = TimeSpan.FromSeconds(1);
 
     private static readonly TimeSpan HealthyStreamLifetime = TimeSpan.FromMinutes(2);
@@ -2408,7 +2406,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             while (_guildPullPending)
             {
-                await Task.Delay(GuildEventDebounce).ConfigureAwait(true);
+                await Task.Delay(TransientHttp.PullDelay()).ConfigureAwait(true);
                 _guildPullPending = false;
                 try
                 {

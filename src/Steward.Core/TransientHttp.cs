@@ -11,9 +11,16 @@ public static class TransientHttp
 
     public static readonly TimeSpan StreamJitter = TimeSpan.FromSeconds(10);
 
+    public static readonly TimeSpan PullDebounce = TimeSpan.FromSeconds(2);
+
+    public static readonly TimeSpan PullJitter = TimeSpan.FromSeconds(5);
+
     public static TimeSpan Backoff(int attempt) => attempt < Schedule.Length ? Schedule[Math.Max(attempt, 0)] : MaxBackoff;
 
     public static TimeSpan StreamBackoff(int attempt) => Backoff(attempt) + StreamJitter * Random.Shared.NextDouble();
+
+    // One raid change reaches every client at once, so each waits its own time before it asks the server.
+    public static TimeSpan PullDelay() => PullDebounce + PullJitter * Random.Shared.NextDouble();
 
     public static bool IsTransient(HttpStatusCode? status) =>
         status is HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;

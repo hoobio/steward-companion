@@ -20,6 +20,14 @@ public sealed class TransientHttpTests
         Assert.True(delays.Distinct().Count() > 1);
     }
 
+    [Fact]
+    public void PullDelay_SpreadsClientsOverTheJitterAfterTheDebounce()
+    {
+        var delays = Enumerable.Range(0, 200).Select(_ => TransientHttp.PullDelay()).ToList();
+        Assert.All(delays, delay => Assert.InRange(delay, TransientHttp.PullDebounce, TransientHttp.PullDebounce + TransientHttp.PullJitter));
+        Assert.True(delays.Max() - delays.Min() > TransientHttp.PullJitter / 2);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.BadGateway, true)]
     [InlineData(HttpStatusCode.ServiceUnavailable, true)]
