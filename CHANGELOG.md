@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.37.5](https://github.com/hoobio/steward-companion/compare/v0.37.4...v0.37.5) (2026-12-28)
+
+
+### Features
+
+* ✨ Release notes show New Features and Bug Fixes as headings ([a91d320](https://github.com/hoobio/steward-companion/commit/a91d320cc85b41d506bb6f9b13f04f47cbf1e9a8))
+
+
+### Bug Fixes
+
+* **sync:** ⚡ Clients wait a random time before they refetch after a change ([240b4b0](https://github.com/hoobio/steward-companion/commit/240b4b0cfb130ec17b3ad48b90d7d52f9685db63))
+
+
+### Miscellaneous Chores
+
+* 🔧 release 0.37.5 ([5dea352](https://github.com/hoobio/steward-companion/commit/5dea352bc37cb7357d6f1f962a05ca0cbf3cc94a))
+
 ## [0.37.4](https://github.com/hoobio/steward-companion/compare/v0.37.3...v0.37.4) (2026-12-24)
 
 
